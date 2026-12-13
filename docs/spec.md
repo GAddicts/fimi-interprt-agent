@@ -131,8 +131,9 @@ The warehouse, read on 13 Dec 2026 from its three small tables at no cost:
   a query job of about $0.15, billed to `prj-d-streaming-d0q0`.
 - **Five reviewed weekly Ukraine runs are on disk** (`data/bigquery/`, ignored by git): 249 cluster rows, 191
   clusters with members, 105,037 member messages and 193,309 of the runs' other messages. The other messages are
-  not a random sample: message ids repeat across runs, and the pull favoured messages that sit in a cluster of
-  another run. A weekly run has about 90,000 messages; its clusters have a median of 232 members and up to 7,686.
+  not a designed sample: a message id is a counter inside its run, so the filter also matched messages of the
+  other chosen runs that share a number with a member. A weekly run has about 90,000 messages; its clusters have
+  a median of 232 members and up to 7,686.
 
 ## 4. Inputs and outputs
 
