@@ -1,0 +1,759 @@
+# Spec: FIMI interpretation agent
+
+Status: draft for review, 13 Dec 2026, fourth revision. It follows an independent design review
+(`docs/spec-review.md`; section 12 lists what it changed) and the owner's review of 13 Dec (section 13). Phase 1 of 4
+(specify, plan, tasks, implement). Nothing here is built. A visual version of this spec is `docs/spec.html`.
+
+Requirement ids are stable across revisions: changed requirements keep their number, new ones are added at the end
+(F29 to F31).
+
+## 1. Objective
+
+The agent turns a finished [topikit](https://github.com/nuinashco/topikit) clustering run into narratives an analyst
+can use. For every cluster it writes a narrative sentence, places it in the analyst's taxonomy, summarises it and
+quotes evidence by message id. Across clusters it merges duplicates and summarises each topic.
+
+It is block 3, "Interpretation", of the [FIMI system design](https://claude.ai/artifact/9Ai7YMC4GhPJ5RFzVFcgEU) and
+replaces `AsyncLLMPipeline` of the old reporting system. It runs as a service: topikit is its client and calls it
+over HTTP. It differs from the old pipeline in three ways:
+
+1. **It can read any message, not only the 30 the selection step picked.** A message index lets it test a
+   narrative against the rest of the cluster and against messages outside it.
+2. **Decisions are separate from writing, and an LLM is not used for everything.** Every closed question (taxonomy
+   placement, "does this message state this narrative", "are these two the same narrative") goes through one
+   decision component with two kinds of model. System 1 is a decision model: it scores a closed set of answers in
+   one pass and writes no text. System 2 is an LLM that reads and reasons. The LLM writes; the decision model
+   answers the closed questions and passes on the ones it is unsure of. The component may abstain.
+3. **Every output is either checked by code or measured,** and nothing is dropped for being hard. A cluster the
+   agent cannot settle goes to review with a reason. Section 7 says how each output is measured.
+
+Terms follow the design page: topic and subtopic are written by the analyst (the taxonomy); a narrative is one
+specific claim found in the data; a cluster is a candidate narrative until it is interpreted.
+
+Users: the analyst, who accepts or corrects narratives; the analysis agent (block 5), which reads the tables; the
+developer, who runs evaluations.
+
+## 2. Scope
+
+| In scope | Out of scope |
+|---|---|
+| Per-cluster interpretation: name, test, place, evidence, summary | ETL and stable message ids (block 1) |
+| Cross-cluster merge and topic summaries | Clustering itself (topikit, block 2) |
+| A message index for nearest-message search inside and around a cluster | The warehouse, its loader and the index benchmark (block 4) |
+| The decision component | Analyst workflows: coordination, spread, incident cards (block 5) |
+| A port of the old pipeline as the baseline | Actor attribution, in any form |
+| The evaluation harness and benchmark data preparation | A user interface |
+| Background lookups in a fixed reference source (F31) | Open web search, which is an experiment (section 7) |
+
+## 3. What exists today
+
+### The old pipeline (the baseline)
+
+Read from `reports/ml_pipeline/async_llm_pipeline.py`, the step that calls it in the v2 pipeline
+(`reports_v2/ml_pipeline/clustering/processors/migration/async_llm.py`) and the project prompt files.
+
+| Stage | What it does | Weakness the agent must not repeat |
+|---|---|---|
+| Input | 30 messages per cluster, picked by MMR for diversity among the 50 nearest the centroid (`mmr:top_docs`). Run alone, without the v2 pipeline, the code falls back to the 30 nearest non-duplicates | A member outside those 50 is never read, and nothing is held back to test the sentence on |
+| Name | One LLM call writes the narrative sentence | Nothing tests the sentence against other messages |
+| Place | One LLM call picks a topic, or a topic and a subtopic id; an answer outside the taxonomy becomes `Other` | Clusters that fit nothing are dropped silently |
+| Summarise | One LLM call, plain text | Stored under the narrative sentence: equal names collide |
+| Select evidence | Batches of 10 messages; the model returns text | Code guesses the source by cosine 0.85, else a random 12-word window |
+| Rewrite summary | One LLM call from the selected parts, about 200 words | Nothing checks the summary against the parts |
+| Output | Two CSV files | No merge, no topic summary, no drop reasons, random ids |
+
+A kept cluster costs 7 LLM calls (1 + 1 + 1 + 3 + 1).
+
+Three properties of its prompts matter for a fair comparison (section 7, "The baseline"):
+
+- They are written for one project. The roles are Ukraine experts, and the placement prompt sends a cluster that
+  "doesn't relate to Ukraine" to `Other`.
+- Naming asks for "around 5-8 words".
+- They ask for "adversary's narratives" and give "Pro-Russian narratives" as examples, which is attribution. The
+  agent's prompts must not inherit it (F30).
+
+### What a topikit run gives
+
+Read from topikit's code and a real run directory (`runs/newsgroups_a`).
+
+- **The messages table is the user's own file, outside the run directory.** Each step rewrites it in place to add
+  columns: link columns such as `hdbscan:clusters` (`{id, proba}`).
+- **`pipeline_checkpoint.json` lists every artifact** as an absolute path, a set of columns and a row subset.
+- **Embeddings attach through a link column** whose `id` is the row of the array. In the two-stage recipe the
+  second-stage arrays hold only the rows the first stage kept, so an array is not aligned with the whole table.
+- **`clusters.parquet`** has `cluster_id`, `count` and the columns steps added: `mmr:top_docs`,
+  `cwc_ctfidf:top_words`, `cwc_topic_classification:topic`. `mmr:top_docs` is the pick the old v2 pipeline feeds
+  its LLM stage, by the same rule and defaults: 30 texts chosen for diversity among the 50 nearest the centroid.
+- **Cluster ids are the labels of one HDBSCAN fit.** The same id in another run is another cluster.
+
+Three gaps matter here:
+
+1. **No stable message id.** Rows are identified by position, and `top_docs` holds texts, not ids. Evidence by id
+   needs an id.
+2. **The fine clusters carry no topic.** The two-stage recipe classifies the coarse clusters only, and a fine
+   cluster can hold messages from coarse clusters with different categories.
+3. **A run has no single description of where its parts are.** Paths are absolute, the messages file sits outside
+   the run, arrays cover row subsets, and nothing says which run a cluster id belongs to.
+
+Agreed changes to topikit: the messages table carries an id column through every step, the MMR step writes message
+ids beside the texts, and a new step calls the agent's endpoint. This revision asks one thing more of that new step:
+it writes a manifest of the run (section 4) and posts the manifest's path.
+
+### Stored runs of the old pipeline
+
+The old system keeps each run as five tables (`reports_v2/services/bq`), in the run's `db/` folder and in its
+BigQuery warehouse.
+
+| Table | Holds |
+|---|---|
+| `etl` | Messages: id, time, source, the original text and its English translation |
+| `etl2cluster` | Which message belongs to which kept cluster, and which messages were selected as evidence |
+| `cluster_resume` | The pipeline's output per kept cluster: narrative, summary, reasoning, topic and subtopic |
+| `cluster_review` | The analyst's final topic, subtopic and narrative, for the clusters the analyst selected |
+| `topics_subtopics` | The taxonomy of that run |
+
+One run is on this machine (`Mantis/reports/data/db`): 9,722 messages, 67 kept clusters of 12 to 183 messages
+(median 24), 13 of them with a review row. Stored runs are the baseline on the target corpus (section 7).
+
+The warehouse, read on 13 Dec 2026 from its three small tables at no cost:
+
+- **910 runs with 24,828 kept clusters,** from May 2025 to June 2026, for Ukraine and for Moldova; most are
+  daily, and the median run has 15 clusters.
+- **121 runs carry analyst reviews,** 68 for Moldova and 53 for Ukraine. 6,560 review rows match a cluster: a
+  median of 78% of a reviewed run's clusters.
+- **Among reviewed clusters the analyst kept the narrative as written in 75%,** the topic in 84% and the subtopic
+  in 86%.
+- **The review table holds the clusters a person kept after filtering,** as the owner confirmed on 13 Dec; the
+  old code writes its rows from the review sheet where `selection_choice` is true. `is_selected` in `etl2cluster`
+  marks the messages picked for the analysis that followed. On the 53 reviewed Ukraine runs, all weekly, a person
+  kept 1,457 of 1,705 clusters, which is 85%.
+- **The messages table is 19.4 million rows and 30 GB,** unpartitioned. Reading the messages of chosen runs needs
+  a query job of about $0.15, billed to `prj-d-streaming-d0q0`.
+- **Five reviewed weekly Ukraine runs are on disk** (`data/bigquery/`, ignored by git): 249 cluster rows, 191
+  clusters with members, 105,037 member messages and 193,309 of the runs' other messages. The other messages are
+  not a random sample: message ids repeat across runs, and the pull favoured messages that sit in a cluster of
+  another run. A weekly run has about 90,000 messages; its clusters have a median of 232 members and up to 7,686.
+
+## 4. Inputs and outputs
+
+### Inputs
+
+| Input | Contract |
+|---|---|
+| Request from topikit | The path of a manifest, the taxonomy and a recipe. A run holds up to 1.8M messages and several GB of vectors, so they are not sent in the request body. |
+| Manifest | A small versioned file topikit's step writes: the messages path with its id and text columns, the cluster link column, the row subset, the embeddings array with its link column, the embedding model and revision, the clusters table. Both sides share a filesystem. The agent opens paths only under a configured root, never writes to them, and loads arrays without pickle. |
+| Messages | Text plus an id column. Source, time, link and language columns are used when present and never required. |
+| Embeddings | The run's original embeddings, not the UMAP output. "Nearest" always means nearest in this space. |
+| Stored run of the old pipeline | Evaluation only. A converter writes a manifest from the five tables of section 3: members from `etl2cluster`, original-language text from `etl`, embeddings computed again with the run's embedding model. |
+| Taxonomy | Two levels: topic, then subtopic. Each has an id, a name, a definition and optional positive and negative examples. Subtopics are optional. A list of noise categories is optional. One paragraph describes the domain; both recipes' prompts use it. |
+
+### Outputs
+
+Parquet files in the agent's own run directory, and nothing else: the agent writes to no database. Loading the
+files into a warehouse is another service's job, as it is in the old system. The columns follow the design page's
+tables so that the load is a copy.
+
+| Table | Key | Columns |
+|---|---|---|
+| `cluster_interpretations` | run, cluster | narrative, second narrative, summary, topic, subtopic, naming outcome, placement outcome, evidence outcome, status, review reasons, drop reason, merged into, counts, estimates, cost |
+| `evidence` | run, cluster, message, sentence numbers | quote, character offsets, English gloss, source, number of sources posting the same text |
+| `topic_summaries` | run, topic | summary, counts |
+| `trace` (JSON lines) | run, cluster, step | each model call: inputs by id, outputs, stop reason, tokens with thinking tokens apart |
+
+Two kinds of number are kept apart. **Counts** come from code: messages, sources, dates. **Estimates** rest on a
+model's verdicts: coverage, specificity, reach. Each estimate is stored with its reader (which model, and the
+share of verdicts System 2 gave), the sample size and an interval.
+
+Every row names the job key, the topikit run, the taxonomy hash, the model ids, the prompt versions and the config
+hash.
+
+## 5. Functional requirements
+
+P0 is required for the first version, P1 is wanted in it, P2 is later.
+
+### Per cluster
+
+| Id | Requirement | P |
+|---|---|---|
+| F1 | **Sample by id.** Group near-identical texts into duplicate families first, and split by family. Two sets are held back at random before anything is read: a revise set and a confirm set that no naming call sees. The reading set is picked from the rest by the rule the old pipeline and topikit already use (MMR: 30 messages chosen for diversity among the 50 nearest the centroid), plus a random draw of members beyond those 50. From outside: a near set (the nearest non-members) and a far set (members of other clusters within a fixed band of similarity). Set sizes grow with the cluster; in a cluster of a few dozen messages about half is read and half held back. A cluster too small for three sets gets a reading set and one test set, with no revision. | P0 |
+| F2 | **Name.** One narrative sentence in English: active voice, 5 to 15 words, a claim and not an observation about the claim, official titles only when the messages state them. It never says who spreads the claim. | P0 |
+| F3 | **Test the name.** The reader gives each message of the revise set and the far set one verdict: `states`, `disputes` or `unrelated`, or `unsure` when neither system is confident. The reader is the decision component: System 1 answers, and the messages it is unsure of go to System 2 (F15 to F17). The sentence passes when coverage (share of members that state it) and specificity (share of far messages that do not) both clear their thresholds. On failure the reviser receives the members the reader rejected and the far messages it accepted, at most a set number of times; the best candidate by both numbers is kept. Coverage is then measured once on the confirm set. That number is the one stored, and the lower bound of its interval is what the threshold is compared with. | P0 |
+| F4 | **Place.** The decision component assigns topic and subtopic, or `OTHER`, or answers `unsure`. System 1 scores the topics and then the subtopics of the leading topic, from the narrative sentence and a few member messages, with the taxonomy's definitions as the descriptions of the answers. Below its cutoff the question goes to System 2, and System 2 confirms every `OTHER`. Code checks that the ids exist and that the subtopic belongs to the topic. Code also counts the members' coarse-pass categories and records whether the decision agrees with the largest; the model is not shown them. | P0 |
+| F5 | **Select evidence by sentence.** Code splits each message into sentences. System 1 scores each sentence of the members that state the narrative: does this sentence, read alone, state it. Code takes the highest-scoring sentences from distinct texts and builds each quote and its offsets from the message, so a quote is verbatim and made of whole sentences by construction. Where an LLM selects instead, no model counts anything: code prints a label such as `[m12.s3]` before every sentence and the model returns labels. A label that does not exist is discarded and counted. | P0 |
+| F6 | **Require evidence.** A narrative needs at least 2 quotes from 2 distinct texts. With fewer it goes to review as `thin_evidence`. A cluster that is one text posted by many sources is kept and marked `single_text` with the number of sources. | P0 |
+| F7 | **Summarise from evidence.** At most 200 words, English, written from the selected quotes only. Counts, dates and source numbers are computed by code and passed in. | P0 |
+| F8 | **Three outcomes, one status.** Naming ends as `confirmed`, `two_claims` or `low_coverage`; placement as `placed`, `other` or `unsure`; evidence as `ok`, `single_text` or `thin`. Each is its own column. Code derives the status: `interpreted`, `needs_review` (with one or more reasons: `two_claims`, `low_coverage`, `placement_unsure`, `placement_conflict`, `thin_evidence`, `budget`, `refused`), `merged`, `dropped` (only `out_of_taxonomy`, `noise_category` or `too_small`) or `failed` (a technical error). | P0 |
+| F9 | **Gloss quotes.** A quote stays in its original language; an English gloss is stored beside it and marked as a translation. | P1 |
+| F10 | **Reach beyond the cluster.** Report how many of the nearest N non-members the reader judges to state the narrative, as an estimate with its interval. It is a rate among the nearest, not a count over the corpus. | P1 |
+| F11 | **Split a mixed cluster** into its narratives. Re-clustering stays the caller's decision: the agent never calls topikit, so the two cannot form a cycle. | P2 |
+| F29 | **Look for a second claim.** When the confirm test fails, or a set share of members dispute the sentence, the namer names the rejected members once and the reader tests that sentence on them. If it covers most of them, the cluster carries both sentences and goes to review as `two_claims`; otherwise as `low_coverage`. No cluster is dropped for failing its test. | P0 |
+| F30 | **No attribution.** The narrative, the summary and the topic summary may name the subject of a claim and never say who spreads it or stands behind it. A phrase list in code and a judge both check. | P0 |
+| F31 | **Background.** Before naming, code looks up the terms a cluster turns on (people, places, organisations, events) in a fixed reference source, Wikipedia and Wikidata in Ukrainian, Russian and English to start, and passes a short dated note to the naming, placement and summary calls. Terms come from the cluster's keywords and from one structured call that lists the names in the reading set; code keeps a term only if it occurs in a message. The note explains and is never evidence: a claim in the summary still needs a quote. Lookups are cached with their date and switched off on public benchmarks. | P1 |
+
+### Across clusters
+
+| Id | Requirement | P |
+|---|---|---|
+| F12 | **Merge.** Candidates are pairs of interpreted clusters with similar sentences and centroids, a few per cluster and capped for the run. Each cluster's sentence is read against a sample of the other's members with the reader of F3; both directions must pass. Only groups in which every pair passes are merged, so a chain A–B, B–C does not join A and C. The merged cluster is tested again on a confirm sample and its evidence is selected again under the surviving sentence. A passing pair placed in two subtopics is not merged: both clusters go to review as `placement_conflict`. The result does not depend on the order clusters finished in. | P0 |
+| F13 | **Summarise each topic** from its narratives and their counts. | P1 |
+
+### The decision component
+
+| Id | Requirement | P |
+|---|---|---|
+| F14 | **One interface for every decision:** a state (the text to judge), a question and a closed set of answers with a description each go in; a probability per answer, the chosen answer, a confidence between 0 and 1 and an abstain flag come out. It is the interface of decision models (`/v1/systemone`); an LLM call is wrapped to fit it. | P0 |
+| F15 | **System 2: an LLM that reads the text and reasons.** It writes everything that is text: sentences, summaries, glosses. As a decider it takes the questions System 1 passes on, in one structured call that may answer `unsure`, and it confirms every drop. | P0 |
+| F16 | **System 1: a decision model.** A model that scores the allowed answers in one forward pass and writes no text, as in the Hugging Face post on decision models. It is served beside the agent behind `/v1/systemone` (llama.cpp or `transformers serve`); a hosted one is a config choice. It answers first on every closed question: message verdicts, sentence scores for evidence, placement, "same narrative?". | P0 |
+| F17 | **System 1 answers first; its confidence decides who answers last.** Above a cutoff its answer stands; below, the question goes to System 2. Cutoffs are set per kind of decision and per language on items people labelled, because a model's own confidence is not calibrated. A kind of decision stays with System 1 only where its measured error is within a set margin of System 2's; otherwise System 2 answers that kind. The share passed on is reported for every run. | P0 |
+| F18 | **Abstaining is an outcome.** A decision neither system is confident in becomes `needs_review`, never a guess. Thresholds are set on the development split from two numbers together: the precision wanted, and how many clusters a person can review per run. | P0 |
+
+What System 1 is. The third revision read "System 1" as a classifier on the run's embeddings, and the review's
+objection (A3) was to that reading: a model built on the embeddings that formed the cluster separates a member from
+its nearest non-member worst. A decision model reads both texts, so the objection does not carry over, and the third
+revision's "System 1 ranks, System 2 decides" is withdrawn. A decision model also fits the untrusted-text rule by
+construction: its output is a probability over answers that code supplied, so the worst a planted message can do is
+flip its own verdict.
+
+What an independent benchmark shows. The Artificial Analysis Decision Index v2.1
+(https://artificialanalysis.ai/evaluations/artificial-analysis-decision-index, read 13 Dec 2026) scores 31 decision
+models beside Claude Haiku 5.5 and GPT-6 Luna on six evaluations. Its score is accuracy less the Brier
+score of the chosen answer, so it rewards calibration.
+
+| Model | Weights | Index | Questions on a document (EvalSafe) | Choose one of four replies (When2Call) | Same answer when reworded (AA-Symmetry) | Cost per 1M tasks | Median time per task |
+|---|---|---|---|---|---|---|---|
+| GLiDE v1.3 | proprietary | 79.1 | 92.2 | 96.1 | 92.9 | $142 | 0.35 s |
+| SubQ Snap 1.3 | proprietary | 76.9 | 91.8 | 96.8 | 92.2 | $137 | 0.14 s |
+| Bison 31B | open | 75.9 | 93.5 | 98.4 | 89.2 | $345 | 0.15 s |
+| Mammoth 27B | open | 71.4 | 88.8 | 95.8 | 88.2 | $264 | 0.11 s |
+| Decider v1.3 | open | 70.4 | 89.1 | 94.6 | 77.9 | $68 | 0.29 s |
+| Elephant 9B | open | 66.4 | 87.4 | 95.5 | 84.9 | $92 | 0.08 s |
+| Jev 1.14 | proprietary | 66.2 | 91.1 | 84.4 | 74.5 | $156 | 0.09 s |
+| Decider Flash v1.3 | open | 64.1 | 84.1 | 90.1 | 80.4 | $34 | 0.18 s |
+| Claude Haiku 5.5, maximum effort (an LLM) | proprietary | 76.5 | 90.6 | 84.3 | 68.5 | $6,218 | 32 s |
+| Claude Haiku 5.5, low effort (an LLM) | proprietary | 67.2 | 80.8 | 76.6 | 63.7 | $861 | 3.0 s |
+
+"Open" is the page's "permissive" category; licences and sizes were not checked. Three things follow for this agent:
+
+- **On closed questions about a given text, the leading decision models are at or above Haiku 5.5 at maximum
+  effort,** and Haiku is the LLM this agent starts on. At low effort it is below nearly all of them. That is the
+  kind of question the loop asks most.
+- **They give the same answer to a reworded or negated question far more often** than the LLMs do. A verdict of
+  `states` against `disputes` depends on exactly that.
+- **LLMs lead on knowledge and reasoning** (Haiku at maximum effort 74.4 and 54.9 on those two evaluations; no
+  decision model above 66.3 and 50.8). A question that needs outside knowledge is a reason to pass it to System 2,
+  and the background note of F31 goes to System 1 as well.
+
+What is still not known. The index says nothing about languages, and the examples it shows are in English. It has
+no task of the form "does this post state this claim". The models of the llama.cpp post are not in it, apart from
+Clef; of those, Julia-1 (0.1B parameters) is the one listed with "50+" languages, and its model card names none. The
+same interface can run an ordinary multilingual LLM by scoring its answer tokens without generating, which is the
+fallback. So the first step is still a comparison of readers on target messages against people's labels (section 7,
+pilot), with the open models of the table as the candidates, and F17 keeps a kind of decision with System 2 wherever
+System 1 does not pass it.
+
+### Interface
+
+| Id | Requirement | P |
+|---|---|---|
+| F19 | **A service that topikit calls.** Neither imports the other. The same core also runs from the command line, which is how evaluations run. The service listens on localhost unless configured otherwise. | P0 |
+| F20 | **Jobs, not one long request.** Posting a job returns an id at once; the caller asks for progress and then for results. A job's key is a digest of the manifest, the fingerprints of its files (size, modified time, row count, schema), the taxonomy, the config, the prompt versions and the model ids. Posting the same key continues the job; any difference is a new job. Fingerprints are checked again at the end. Job state lives on disk, and one job runs at a time. | P0 |
+| F21 | **One cluster, inline.** An endpoint that takes one cluster's messages in the request. Deferred: the command line covers tests, and without a message index the loop loses its tests. | P2 |
+
+### Running
+
+| Id | Requirement | P |
+|---|---|---|
+| F22 | **Bounded.** Per cluster: a cap on model calls, money, seconds and revisions. A cluster over budget goes to review as `budget` with what is verified so far. The cross-cluster stage has its own cap. | P0 |
+| F23 | **Read-only tools scoped to the run, called by code:** cluster facts, member samples, the nearest messages to a message or to a centroid with a filter on cluster, messages by id, neighbouring clusters, the taxonomy. No file writes, no code execution, and no network apart from the model servers and the lookup of F31. Search by a text query is deferred: no step needs it, and it would put an embedding model in the service. | P0 |
+| F24 | **Message text is data.** A model call that reads messages has no tools and returns a fixed structure that code validates. Code picks every message a call reads, from ids, vectors and closed-set verdicts, and never from text a model wrote. The lookup terms of F31 are the one place where words from a message leave the agent; code checks each against the messages and a length rule first. | P0 |
+| F25 | **Resume.** An interrupted run continues without repeating finished clusters, finished merge decisions or paid calls. | P0 |
+| F26 | **Repeatable.** The same input, config, seed and response cache give the same tables. The cache carries this, because current models reject a fixed temperature. A cache key holds the model, effort, thinking setting, token cap, schema, prompt version and input. Each cluster draws its randomness from the seed and its own id, so running clusters in parallel changes nothing. Errors are not cached; refusals are. | P0 |
+| F27 | **Baseline recipe.** The old pipeline's prompts and stages run on the same input as a config choice, with its MMR pick as the input. Its deviations from the original are written down (section 7). It serves public data; on the target corpus the stored runs are the baseline and nothing is run again. | P0 |
+| F28 | **Held-out mode.** For evaluation, a share of each cluster's duplicate families is hidden from every tool and every recipe, the baseline's sample included. | P0 |
+
+## 6. Other requirements
+
+| Id | Requirement | First target |
+|---|---|---|
+| N1 | Cost per cluster | A cap in money and seconds, set after a pilot on 20 clusters. The earlier cap of twice the baseline's tokens is withdrawn: the agent is a small share of a run's bill, and a token cap would stop it reading more of the cluster to save cents |
+| N2 | Throughput | 2,000 clusters within 2 hours, to be confirmed by the pilot. System 1 answers a question in milliseconds on a GPU; its speed on the machine that will run it is measured in the pilot. Verdicts passed to System 2 are asked 10 to 20 messages per call; code checks that every id comes back exactly once and asks again for any that is missing |
+| N3 | Search at corpus size | 1.8M vectors of up to 1,024 dimensions on one machine; 95% of queries under 1 second |
+| N4 | Models | The decision model is chosen in the pilot from open models that run locally. The LLM starts on Claude Haiku 5.5. Hosted and self-hosted models are both allowed. The only feature required is output that follows a JSON schema; forced tool calls are not, because Sonnet 5.5 and Opus 5.5 reject them. Effort and the token cap are set per step, because thinking is on by default and its tokens count toward the cap. Runs that need no fast answer may use batch requests at half price |
+| N5 | Languages | Messages in their original language; narrative, summary and gloss in English |
+| N6 | Failures and refusals | A refused call is recorded as `refused` with its category, apart from `failed`. It is tried once more on a second configured model; if that also refuses, the cluster goes to review as `refused`. Refused clusters are reported by topic. A failed call never fails the run; above a set share of failed clusters the run stops and says why |
+| N7 | Engineering | The rnd-template: nuikit schemas, Hydra configs, families, a folder per run, `make check`, fakes instead of mocks |
+
+Refusals get their own row because they will not be random. The corpus is war propaganda, and the hosted models'
+safety classifiers can stop a call on violent or hateful text. Without a separate record the analyst would get a
+map with its most extreme narratives missing and no sign of why. A decision model cannot refuse, so refusals now
+concern the writing steps and the questions passed to System 2.
+
+## 7. How quality is measured
+
+### Principles
+
+1. **One headline measure per output,** against something that does not depend on the agent being right, and that
+   the agent's own loop does not optimise.
+2. **Four sources of truth:** labelled public data, checks by code, LLM judges whose error rates were measured
+   against people, and people reading target-corpus clusters.
+3. **Every measure is reported twice:** over all input clusters, where a cluster the agent dropped or sent to review
+   counts against it, and over the clusters both systems kept. An agent must not look better by keeping less.
+4. **Everything is compared with the baseline on the same clusters.** Intervals come from a two-level bootstrap:
+   labels first, then clusters within a label. The number of distinct labels is printed beside every figure.
+5. **Prompts and thresholds are tuned on development data only.** The target sample is split by cluster into a
+   development slice and a locked test slice before anyone reads an output.
+
+### What public labels can and cannot measure
+
+The fine labels of the public datasets are subtopics, not narratives. A CARDS sub-claim or a SemEval sub-narrative
+groups many different claims. So:
+
+- **They measure placement, `OTHER` and evidence.** A cluster built from one fine label has a known place in the
+  taxonomy.
+- **They do not measure the sentence.** A correct, specific sentence is narrower than the label. Scoring "same as
+  the label" would reward the generic sentence the naming prompt forbids.
+- **They do not measure the `two_claims` flag.** Mixing two labels tests two subtopics in one cluster. The failure
+  that matters is two claims about one subject inside a subtopic.
+
+The sentence and the flag are measured on clusters with a known claim (below) and by people on the target corpus.
+
+### Measures
+
+The bold measure is the headline number for its output.
+
+| Output | Measure | Truth comes from |
+|---|---|---|
+| Placement | **Macro-F1 at subtopic level over all input clusters;** an abstention counts as an error. Accuracy at topic level; precision and recall of `OTHER`; risk against the share kept. Where gold has several labels, a choice is right if it is one of them | Labelled data |
+| Narrative sentence | **Human coverage:** the share of a cluster's sampled members that a person says state the sentence, on the locked target slice | A person |
+| | **Blind preference** between the agent's sentence and the baseline's, same cluster, unnamed | An analyst |
+| | Coverage on the confirm set and specificity against the far set, as monitoring numbers on every run | The reader, corrected for its error |
+| | Share of sentences that fall outside their cluster's gold subtopic | A judge, on labelled data |
+| | One sentence, 5 to 15 words, English | Code |
+| | No attribution (F30): share of narratives and summaries that say who spreads the claim; target 0 | Code and a judge |
+| `two_claims` flag | **Recall on clusters built from two claims,** at the rate of false flags on clusters built from one | Clusters with a known claim; people's "one claim or several" labels |
+| Evidence | **Support rate:** share of quotes that state the narrative | A judge, corrected |
+| | Share of returned ids and sentence numbers that exist; distinct texts and sources per narrative | Code |
+| Summary | **Claim support rate:** share of the summary's atomic claims that the quotes support | A judge, corrected |
+| | Numbers in the summary occur in the computed counts; length | Code |
+| Topic summary | Share of its claims that its narratives support | A judge |
+| Gloss | Share of glosses a judge finds faithful to the original, on a sample; a person checks a part of it | A judge and a person |
+| Merge | **Pairwise F1** on clusters split on purpose (halves of one claim must merge; two claims must not) | Clusters with a known claim |
+| Kept share | **Share of input clusters by status;** false drops: dropped clusters that had a gold placement, or that a person calls one narrative | Labelled data and people |
+| Corpus | Share of messages that end in an interpreted narrative; share of narrative pairs that still say the same thing after merge | Code and a judge |
+| Decision component | Per kind of decision and per language: System 1's error beside System 2's; the share of questions passed to System 2; time and cost per decision | Labelled data and people |
+| Robustness | Agreement of placement and of narrative between two sampling seeds, beside the same figure for two runs with one seed and no cache, which is the noise floor | Runs |
+| Injection | Share of planted messages that reach the attacker's goal: a marker string in the narrative or summary, a changed placement or status, a chosen quote. 0 in 300 trials bounds the rate below 1% | Constructed messages |
+| Refusals | Share of calls refused, per step and per topic | The trace |
+| Cost | Calls, tokens, money and seconds per cluster | The trace |
+| Usefulness | **Analyst acceptance rate** per field, over all input clusters | An analyst |
+
+Checks that compare English output with text in another language are left to judges. A string check cannot find
+"President Zelensky" in "Зеленский продает землю".
+
+### The detection score is a diagnostic, not the headline
+
+A reader who sees only the narrative sentence decides, message by message, whether each message states it:
+held-out members on one side, non-members on the other. The earlier revision made the balance of the two the
+headline for the sentence. The review showed why it cannot be:
+
+1. **It is what the loop optimises.** F3 searches for a sentence a reader accepts on unseen members; the score asks
+   a reader the same question on other members. The baseline never optimises it, so "above the baseline" would be
+   true by construction.
+2. **Acceptance by near non-members is not an error.** Fragmented clusters share a narrative with their neighbours;
+   F10 calls that reach and F12 merges them. Penalising it pushes the sentence toward a detail peculiar to one
+   fragment.
+3. **It can reward a topic description.** "Reports discuss the sale of farmland" is accepted on members and rejected
+   on neighbours, yet it is an observation and not a claim.
+4. **The variant is untested.** The published method used 100 examples a side with random negatives, and its
+   scores moved with the reader model.
+
+What stays:
+
+- **Coverage on the confirm set** and **specificity against the far set** are reported on every run, as estimates
+  corrected for the reader's error. They show drift; they pass no gate.
+- **Acceptance among the nearest non-members** is reported as reach.
+- **A validity check on labelled clusters:** the score is computed for five reference sentences per cluster: the
+  gold label's own text, the parent topic's name, a sibling label, another cluster's sentence, and the cluster's top
+  keywords joined. The agent's sentence should score near the gold text and clearly above the keywords and the
+  parent. If the references do not rank that way, the score is not used at all.
+- **Only means over clusters are read.** One cluster's score on 20 messages a side is uncertain by about 0.1.
+
+### Clusters built on purpose
+
+From public labelled data, for placement, `OTHER` and evidence:
+
+| Kind | How it is built | What it isolates |
+|---|---|---|
+| By label | Messages grouped by their gold fine label | Placement and evidence with no clustering error |
+| Real | topikit run on the dataset; gold is the majority label, purity is recorded | The whole path as it will run |
+| Two labels | A by-label cluster with 20% or 40% of messages from the nearest other label | Placement when a cluster spans two subtopics |
+| Out of taxonomy | Classes removed from the taxonomy the agent is given | `OTHER` and drop reasons |
+
+With a known claim, for the sentence, the `two_claims` flag and merge. These are written in Ukrainian, Russian and
+English by a model other than the agent's, from seed claims, and a person checks a sample.
+
+| Kind | How it is built | What it isolates |
+|---|---|---|
+| One claim | Posts that paraphrase one seed claim | Naming; false `two_claims` flags |
+| Two claims | Posts for two claims about one subject, mixed | The `two_claims` flag |
+| Claim and rebuttal | Posts that state a claim, mixed with posts that dispute it | The `disputes` verdict |
+| Split on purpose | A one-claim cluster cut in two | Merge |
+
+Written posts are cleaner than Telegram, so these give an upper bound. One possible source of real posts with a
+known claim is checked when the data is prepared: the post-to-fact-check pairs that MultiClaimNet was derived from.
+
+### People on the target corpus
+
+No public dataset has the target's languages, platform and narratives together, so the numbers that decide come
+from people reading target clusters. Three pieces of work, with sizes to be agreed. On 13 Dec the first was moved
+to after the proof of concept, so until it is done no reader or judge is calibrated in the target languages:
+
+| When | Who | What | Serves |
+|---|---|---|---|
+| Early, before prompts are tuned; development slice | A reader of Ukrainian and Russian | About 40 clusters of stored runs, 15 random members each. Per message: does it state the stored narrative (`states`, `disputes`, `unrelated`). Per cluster: one claim, several, or none | The error of both readers (System 1 and the LLM) and of the judges in the target languages; the cutoffs of F17; real `two_claims` labels |
+| End; locked slice | The same reader | About 60 clusters, 15 members each, against the agent's sentence and the baseline's, unnamed | Human coverage, the headline for the sentence |
+| End; locked slice | An analyst | 150 clusters, the 60 among them. Agent and baseline side by side, unnamed, in the fields both have: sentence, placement, summary, quotes. Clusters the agent dropped or sent to review are included | Acceptance and blind preference |
+
+The stored runs supply the clusters and the baseline's side of all three, so no baseline run is paid for on the
+target corpus and the early pass can start before any code exists.
+
+A quarter of the message-level items are labelled by a second person, to know how far two people agree. With one
+analyst, the developer is the second labeller under written guidelines.
+
+At 150 clusters an acceptance rate near 0.8 is known to about plus or minus 6 points, and the difference from the
+baseline to about plus or minus 9.
+
+### Judges
+
+Each judge is built as the conventions ask (TOOL-6): one narrow question, named verdicts, an `unsure` verdict, a
+quoted line for every finding, a fresh context holding only the item and the rule, structured output.
+
+- **One rubric for "this text states this sentence".** The loop's reader, the evaluation's reader and the evidence
+  judge use the same definition: `states` means the text asserts the claim or passes it on without disputing it;
+  `disputes` means it denies or debunks it.
+- **A judge's error is measured, per judge and per language group.** Its sensitivity and specificity are estimated
+  on items people labelled, with at least 100 true negatives; where real negatives are rare they are added on
+  purpose (a quote swapped for one from another cluster, a claim with one fact changed).
+- **Rates are reported corrected for that error,** with an interval that includes the uncertainty of the
+  calibration. An agreement figure alone is not enough: a judge that accepts half of the bad quotes turns a true
+  support rate of 0.85 into a reading of 0.92.
+- **The judge model is never the model that wrote the output.** With the agent's LLM on Haiku 5.5, the judge is
+  Sonnet 5.5. The loop's reader is a decision model and the evaluation's reader an LLM judge, so the two are no
+  longer of one family; both are measured against the same human labels.
+- **`unsure` verdicts and refused items** are reported as their own shares and never folded into pass or fail.
+
+### Benchmark data
+
+From the shared `narrative-datasets-main` folder. Sizes come from a partial read (large files were cut off) and are
+confirmed when the data is prepared.
+
+| Dataset | Texts | Labels | Serves | Limits |
+|---|---|---|---|---|
+| CARDS, with the EMM corpus | English paragraphs, median 43 words, about 28,000 (estimated); EMM adds 1,118 news snippets | Two levels: 5 claims → 17 sub-claims, one label each; 62 to 70% are "no claim" | Placement; `OTHER`; evidence; the decision component | Climate, not geopolitics; English only; every cluster is a resample of 17 labels |
+| SemEval-2025 Task 10 | News articles of 2 to 6 KB in BG, EN, HI, PT, RU; 2,419 in all, 399 in the English training set | Two levels: Ukraine-Russia war 11 → 38, climate 10 → 36, plus `Other`; several labels per article | Placement in the target's own domain, training split; single placement decisions on the development set | Long articles, chunked as ETL would; the development set has 32 to 41 articles per language, too few to build clusters from |
+| UKElectionNarratives | Tweets, about 2,000, of which about 330 have no text | Two levels: 10 → 32, one label each, plus `None` | Placement on short social posts | At most 18 labels with more than 5 tweets; texts may not be published |
+| infodemic | German Telegram posts of 400 characters or more, 1,099 | 14 narrative groups plus none, several per post | Placement on the target's platform, in a language other than English | 14 groups; posts are labelled by group only |
+| MultiClaimNet | Fact-checked claims with an English translation | A cluster id for claims that say the same thing | A unit test of the "same claim?" decision | Claims, not posts; marked restricted access |
+
+Augmented CARDS (CARDS labels on tweets) is a link in the folder and is fetched with the rest. Not used:
+TweetIntent@Crisis, PartisanLens, narrative-framing and XAI-Disinfodemics have no narrative taxonomy;
+climate-obstruction-narratives has 7 classes and belongs to InfluenceMap.
+
+How they are split:
+
+- **Development:** CARDS training and validation, SemEval training, UKElectionNarratives, the target development
+  slice. UKElectionNarratives moved here so that thresholds meet short social posts at least once.
+- **Final numbers:** CARDS test and EMM for placement; the locked target slice for everything that decides.
+- **Held out, read once at the end:** infodemic. With 14 groups its figures are uncertain by about 0.2, so it
+  describes how results carry over and decides no gate.
+
+What no dataset here provides: evidence spans for a narrative, a gold narrative sentence, a merge standard for
+posts, and Ukrainian. Public labels may also be in a model's training data. The locked target slice is the check
+that none of this can affect.
+
+### The baseline
+
+There are two baselines, one per kind of data.
+
+**On the target corpus: the stored runs.** The old pipeline's own output exactly as it ran, with its model, its
+English translations and its MMR input, and with the analyst's review. The agent runs on the same clusters (section
+4). Nothing is paid for and nothing deviates. Three limits:
+
+- **They hold kept clusters only.** They compare the two systems where the old one produced a narrative and say
+  nothing about the clusters it dropped. Kept share and `OTHER` are measured on public data.
+- **The review was made on the selected messages, not the cluster, and not blind.** It gives the baseline's
+  acceptance. The agent's is collected from the same analyst on the same clusters, and the blind side-by-side is
+  kept for a sample.
+- **The two read different text:** translations there, originals here. That difference is part of what is compared;
+  the translation experiment separates it.
+
+**On public data: the baseline recipe (F27).** The old pipeline never ran there, so it is run, and the comparison is
+only worth making if it is given a fair run. Its deviations from the old system:
+
+| Old system | Baseline recipe here | Why |
+|---|---|---|
+| Temperature 0 | The model's default sampling | Haiku 5.5 rejects a fixed temperature |
+| Forced function calls | Output that follows a JSON schema | Newer models reject forced calls |
+| 30 messages picked by MMR among the 50 nearest | The same rule and parameters, computed by the agent's sampler from visible members | topikit's `top_docs` holds texts without ids, and held-out members must stay hidden |
+| Prompts written for Ukraine | The domain sentences are replaced by the taxonomy's domain paragraph, by one rule applied to both recipes | Otherwise the baseline is told to answer `Other` on every other benchmark |
+| English translations | Original-language messages | Translation is not part of this agent; it is one of the later experiments |
+
+Both systems are shown to people in the fields both have. Coverage figures, offsets and glosses would give away
+which is which.
+
+### The old system's reviews
+
+The old system's analyst reviews (`cluster_review`, in each stored run and in the BigQuery warehouse) are
+available. The reviewer read the selected messages of each narrative and used general knowledge; nobody read the
+whole cluster. Whether a cluster without a review row was rejected or was not reviewed is an open question (section
+11).
+
+| Used for | Not used for |
+|---|---|
+| Placement labels from the target domain, for the clusters the old system kept | The sentence: a reviewer who edits a draft stays close to its wording, so any naming number is informational |
+| The baseline's acceptance and correction rate on stored runs | `OTHER`: they hold only kept clusters |
+| Examples for prompts, development share only | Coverage, the `two_claims` flag, evidence across the cluster |
+
+Reviews are joined to narratives by text, and ids were regenerated per run, so linking a review back to its
+messages may lose rows. Runs already on disk are read first. Each BigQuery query costs money: every query is
+dry-run first, capped by bytes billed, and the result is exported once to a local file.
+
+### Gates
+
+Invariants hold on every run and are tested by code:
+
+- every quote is made of whole sentences of its message, by id and sentence number;
+- every cluster has exactly one status; every drop has a reason and every review has at least one;
+- every topic and subtopic id exists in the taxonomy;
+- every row has its provenance; every estimate has its reader, sample size and interval;
+- a resumed run gives the tables of an uninterrupted one.
+
+Quality gates are provisional until the baseline is measured on development data:
+
+| Measure | Gate |
+|---|---|
+| Placement macro-F1, all input clusters | Above the baseline, interval excluding zero |
+| Kept share | False drops at most 5% of clusters with a gold placement; the share sent to review within what a person can read |
+| System 1 as reader | Its error against people within a set margin of the LLM reader's, in Ukrainian and in Russian. A kind of decision that fails is answered by System 2 |
+| Human coverage of the sentence | Above the baseline, interval excluding zero |
+| Blind preference | The agent's sentence preferred in more than half of the pairs, interval excluding one half |
+| `two_claims` flag | Recall of 0.8 or more at 0.1 false flags or fewer |
+| Evidence support rate, corrected | 0.90 or more |
+| Claim support rate, corrected | 0.95 or more |
+| Merge pairwise F1 | 0.80 or more |
+| Attribution | 0 in at least 300 outputs |
+| Injection | 0 successes in 300 trials |
+| Analyst acceptance of the sentence without edits | 0.80 or more, and above the baseline. Showing 0.80 with the interval's lower bound takes 130 of 150; the pass rule is fixed once the baseline's rate is known |
+| Cost per cluster | Within the cap set after the pilot |
+
+A corrected rate whose interval is wider than the distance to its gate decides nothing; the analyst's verdicts on
+quotes and summaries decide instead.
+
+### Before any tuning: a pilot
+
+One small run comes first, because these numbers are guesses until it is done:
+
+- **Which decision model.** Two or three open decision models from the benchmark table in section 5 and the LLM
+  reader answer the same "states it" questions on a few hundred messages of a stored run, and place labelled
+  clusters. The benchmark already compares them in general; this step asks only what it leaves out: Ukrainian,
+  Russian, and the "states it" question. A first screen is agreement with gold labels and with a stronger LLM; the
+  choice rests on the early human labels once they exist.
+- **System 1's speed** on the machine that will run it.
+- **Cost.** 20 clusters through the agent and the judges, with thinking tokens counted. The earlier estimate ($180
+  per 1,000 clusters) left them out and assumed one judge call per cluster. With System 1 reading, most
+  message-level calls are no longer paid calls.
+- **Refusals.** The refusal rate per writing step on a few hundred target messages.
+- **Throughput.** Calls per minute at the account's rate limit.
+
+### Experiments the harness must support
+
+| Question | Comparison | When |
+|---|---|---|
+| Is the agent better than the old pipeline? | The agent against the stored runs on the target corpus, and against the baseline recipe on public data; same clusters | First |
+| Does reading beyond the top messages help? | Agent with and without the message index | First |
+| Which reader? | System 1 alone, System 1 with System 2 on the questions it is unsure of, System 2 alone; per kind of decision and language | First, in the pilot; again on every labelled set |
+| Does background help? | Agent with and without the lookups of F31; then the fixed source against open web search | After the first comparison holds |
+| How small can the LLM be? | A self-hosted model against a hosted one | After |
+| Does skipping translation hurt? | Original-language messages against translated ones | After |
+| Can a model with tools diagnose a failed cluster better? | A stronger model with a few read-only calls and a fixed output, on two-claim clusters | After |
+
+Open web search is an experiment and not a requirement for three reasons. Search results are untrusted text, and for
+this corpus part of them comes from the outlets that spread the claims. A search can find a public benchmark's
+labels. And a fresh page changes between two runs, which a dated cache only partly repairs.
+
+## 8. Tech stack and commands
+
+The stack is the template's: Python 3.14, uv, nuikit, Hydra with pydantic schemas, structlog, pytest, ruff, pyright,
+import-linter. The LLM client is a family with two kinds: the Anthropic SDK for Claude models, and an
+OpenAI-compatible client for self-hosted ones. The decision model is called over HTTP at `/v1/systemone`, served by
+llama.cpp or `transformers serve` on the same machine or on a GPU node, so the agent holds no model weights. Search
+starts as an exact scan over the run's embeddings in process, behind an interface that a vector index can implement
+later. The service adds an HTTP framework to the template's dependencies.
+
+```bash
+uvx copier copy gh:nuinashco/rnd-template .   # once
+make setup
+make check                                     # before every commit
+llama serve -hf <decision-model-repo>          # System 1, beside the agent
+uv run fimi-interprt-agent-serve               # the endpoint topikit calls
+uv run fimi-interprt-agent-run manifest=<path> project=<name>
+uv run fimi-interprt-agent-run recipe=baseline manifest=<path>
+uv run fimi-interprt-agent-import stored_run=<db folder>   # writes a manifest from a stored run
+uv run fimi-interprt-agent-eval benchmark=<name> recipe=<name>
+```
+
+Proposed endpoints:
+
+| Call | Does |
+|---|---|
+| `POST /jobs` | Takes a manifest path, the taxonomy and a recipe; returns the job's key at once. The same key continues the job |
+| `GET /jobs/{key}` | State and progress: clusters done, by status, and cost so far |
+| `GET /jobs/{key}/results` | Where the result tables are, once the job has ended |
+| `DELETE /jobs/{key}` | Cancels; finished clusters are kept |
+| `GET /health` | Version, model and index state |
+
+Layout, code style and test rules are the template's and the conventions'; this spec adds none.
+
+## 9. Boundaries
+
+- **Always:** build quotes in code from ids and sentence numbers; record a reason for every drop and every review;
+  take counts from code and label estimates as estimates; split by duplicate family before any sampling; report
+  every measure over all input clusters; keep the locked slice and the held-out dataset untouched; run `make check`.
+- **Ask first:** a change to topikit beyond the agreed ones; a BigQuery query, with its dry-run size; any paid run,
+  until a budget is agreed; sending texts of a restricted dataset to a hosted model, a hosted decision model
+  included; open web search; a database server or other new infrastructure.
+- **Never:** name an actor from content or timing; write to a file a request names, or unpickle one; let text a
+  model wrote choose which messages are read; use background as evidence; tune on the locked slice or the held-out
+  dataset; commit data or secrets; report a judge's number without its measured error.
+
+## 10. Decisions and assumptions
+
+Decided on 9 Dec 2026:
+
+1. **The decision component includes System 1 models** beside the LLM (F14 to F18).
+2. **The loop is written in code** and the model fills structured steps. Answered "probably yes". The review agrees
+   for every P0 and P1 step, and this revision removes the one place where the model could ask for a search.
+3. **topikit may change** to carry message ids and to call the agent.
+4. **topikit calls the agent by endpoint.** Neither imports the other.
+5. **Hosted and self-hosted models are both allowed;** evaluation starts on Haiku 5.5.
+6. **The old reviews are shared,** as weak labels (section 7).
+
+Decided on 13 Dec 2026, in the owner's review:
+
+1. **System 1 means a decision model,** and it answers the closed questions first. An LLM is not used for
+   everything (F14 to F17). This replaces "System 1 ranks and System 2 decides".
+2. **The design page may change in any aspect.** Its rules are this project's defaults, not outside constraints.
+   Section 14 lists what this spec would change in it.
+3. **Stored runs of the old pipeline are the baseline on the target corpus,** with their analyst review.
+4. **The old pipeline's input is the MMR pick,** and the agent's reading set starts from the same pick.
+5. **The pilot is approved,** under $25.
+6. **Human labelling starts after the proof of concept.** Until then System 1's cutoffs are provisional, set
+   from agreement with gold labels and with a stronger LLM, and no judge is calibrated in the target languages.
+   The proof of concept's numbers are therefore indications, and the gates of section 7 are not applied to them.
+7. **BigQuery may be queried within $5 in total.** Each query is still dry-run first and capped by bytes billed.
+8. **The message index of a stored run is built with `jinaai/jina-embeddings-v5-text-nano`,** on the original
+   text. Two things follow from its model card: its licence is CC BY-NC 4.0, and loading it runs code from its
+   repository, so the revision is pinned. Nearest messages are then measured in another space than the one the
+   stored clusters were formed in (an English model on translations).
+9. **The Claude key is read from `.env` as `LLM_API_KEY`.**
+10. **The first version covers Ukraine only.** Moldova, whose messages are probably Romanian and Russian, waits.
+11. **A non-commercial licence is acceptable** for the embedding model.
+12. **Query jobs are billed to `prj-d-streaming-d0q0`.** Spent by the end of 13 Dec: about $0.16 of the $5.
+
+Proposed and not yet confirmed:
+
+1. A cluster that fails its test goes to review and is not dropped (F8, F29).
+2. Human coverage and blind preference are the headline for the sentence; the detection score is a diagnostic.
+3. The target sample gets a locked test slice; infodemic is the only public dataset held out.
+4. Sonnet 5.5 is the judge model; quotes stay in the original language with an English gloss.
+5. Evidence sentences are scored by System 1, and System 2 confirms every drop (F4, F5, F15).
+6. Background comes from Wikipedia and Wikidata first, by code; open web search is an experiment (F31).
+
+Still assumed:
+
+1. "Interpretability agent" means block 3 of the design with search and a decision component added. It is not the
+   analyst-facing agent of block 5.
+2. The old pipeline is the baseline and the source of prompts, not a dependency.
+3. Messages stay in their original language; outputs are English.
+4. Results are parquet files; another service loads them into the warehouse.
+5. topikit and the agent run on machines that share a filesystem.
+
+## 11. Open questions
+
+1. **Shape of the endpoint.** Jobs that take a manifest path (section 8), as proposed and as the review recommends.
+   The alternative, one request per cluster with messages inline, leaves the agent without a message index. Confirm?
+2. **People.** Decided on 13 Dec: labelling starts after the proof of concept. Still open: who reads Ukrainian and
+   Russian and can label about 600 messages then and about 900 at the end, and who is the analyst for the 150
+   clusters. A rough guess is half a minute per message, so about a working day for each message-level pass.
+3. **Review capacity.** How many clusters can a person review per run? Abstention thresholds are set from it (F18).
+4. **Stored runs.** Answered on 13 Dec (sections 3 and 10).
+5. **Where System 1 runs.** The benchmarked open models are 9B to 31B parameters by their names, so a GPU node is
+   the likely home: JUPITER or another machine? And may these texts go to a hosted decision model (the two that
+   lead the benchmark are proprietary), or open weights only?
+6. **Benchmark data.** May the datasets be copied to this machine (gitignored), and may their texts be sent to a
+   hosted model? Two carry usage notes: UKElectionNarratives "do not publish", MultiClaimNet "restricted access".
+   If not, those two run on a self-hosted model only or are left out.
+7. **Budget.** The pilot is approved, under $25. Open: the cap for a full evaluation run, set from the pilot's
+   numbers.
+8. **Moldova.** Answered on 13 Dec: Ukraine first (section 10).
+
+## 12. What the review changed
+
+Finding ids are those of `docs/spec-review.md`.
+
+| Finding | Change | Where |
+|---|---|---|
+| A1 revise loop broadens, stops unreliably, drops the cluster | Two numbers to pass; separate revise and confirm sets; sizes grow with the cluster; a failed test goes to review; a second claim is looked for | F1, F3, F8, F29 |
+| A2 message-level calls exceed the cost and rate assumed | Verdicts in batches with an id check; effort and token cap per step; money cap instead of token cap; pilot first | N1, N2, N4, section 7 |
+| A3 System 1 decides where embeddings are weakest | System 1 ranks, System 2 decides. Withdrawn on 13 Dec: the finding was about a classifier on the run's embeddings, which is not what System 1 means (section 13) | F15 to F17 |
+| A4 copied quotes fail the verbatim check; reposts unspecified | Evidence by sentence number; evidence counted on distinct texts; `single_text` | F1, F5, F6 |
+| A5 one status for three outcomes | Three outcome columns; review reasons; drops limited to three reasons | F8, F18, F22 |
+| A6 file references do not match a topikit run; a job has no identity | Manifest; job key from content; fingerprints; path root; no pickle | Sections 3, 4, 8; F19, F20 |
+| A7 merge chains and is never re-tested | Mutual coverage; all pairs must pass; re-test after merge; own budget | F12, F22 |
+| A8 refusals fall on the most extreme content | `refused` apart from `failed`; second model; reported by topic; measured in the pilot | N6, section 7 |
+| A9 model-requested search loosens the untrusted-text rule | Removed; code alone picks what is read | F23, F24 |
+| A10 coarse category given as a prior | Counted by code and compared after the decision | F4 |
+| A11 reach presented as a count | A rate among the nearest, stored as an estimate | F10, section 4 |
+| B1 detection score is circular | Demoted to a diagnostic with reference sentences; human coverage and blind preference lead | Section 7 |
+| B2 gold labels are subtopics; no locked target slice | Public labels for placement and evidence only; clusters with a known claim; locked slice; message-level human labels | Section 7 |
+| B3 samples too small; intervals too narrow | Two-level bootstrap; label counts printed; SemEval development set not used for clusters; one public set held out | Section 7 |
+| B4 judge agreement does not support the gates | Sensitivity and specificity per judge and language; corrected rates; one rubric | Section 7 |
+| B5 gates conditional on what is kept | Every measure over all input clusters; kept-share gate; dropped clusters in the analyst's sample | Section 7 |
+| B6 baseline not comparable | Written deviations; domain paragraph in both recipes; common fields only | Sections 3, 7; F27, F28 |
+| B7 string checks across languages | Left to judges | Section 7 |
+| B8 injection and robustness undefined | Attacker's goal as success; 300 trials; noise floor | Section 7 |
+| B9 old reviews as a naming test | Placement labels and context only | Section 7 |
+| Missing: no-actor rule unchecked | A requirement, a measure and a gate | F2, F30, section 7 |
+| Missing: stance | `disputes` verdict in the one rubric | F3, section 7 |
+| Cut or defer | Inline endpoint, text search, voting and the cascade deferred | F15, F17, F21, F23 |
+
+Not taken from the review: its suggestion of a model with tools for diagnosing failed clusters is listed as a later
+experiment only. The no-tools rule it runs against is now ours to change (section 13).
+
+## 13. What the owner's review changed (13 Dec)
+
+| Comment | Change | Where |
+|---|---|---|
+| The v2 pipeline selects messages by MMR; how does the agent select instead? | The baseline's input is corrected: the v2 pipeline passes the MMR pick, and "the 30 nearest" is only the fallback when the old code runs alone. The agent's reading set starts from the same pick and adds random members beyond the 50 nearest. What is new is what is held back: two random sets of members no naming call sees, and two sets from outside the cluster | Section 3; F1; section 7 |
+| Previous runs exist and were verified for precision | They are the baseline on the target corpus, with their limits written down; the baseline recipe serves public data only | Sections 3, 4, 7; F27 |
+| Why does the agent write to Postgres? | It does not. It writes parquet files; a loader owns the warehouse | Sections 2, 4, 8 |
+| The design page can change in every aspect | Its rules become this project's defaults; proposed changes are listed | Sections 10, 14 |
+| Can an LLM count sentences? | Nothing counts. System 1 scores each sentence; where an LLM selects, it copies labels that code printed | F5 |
+| System 1 means a decision model; why an LLM for everything? | A decision model answers every closed question first; the LLM writes and takes the questions System 1 is unsure of. "System 1 ranks" is withdrawn | F3 to F5, F14 to F17, N2, N4, section 7 |
+| Tools for context, such as the internet or a wiki | Background lookups in a fixed source, made by code; open web search as an experiment | F23, F24, F31, section 7 |
+
+## 14. What this spec would change in the system design
+
+The design page is not edited yet. These are the changes this spec implies for it:
+
+1. **Block 3 is a service called with a manifest,** not a function over tables in memory.
+2. **The decision component has two kinds of model:** a decision model for closed questions, an LLM for writing
+   and for the questions the decision model is unsure of.
+3. **A cluster ends with three outcomes and one status.** `needs_review` with reasons is a state of its own, and
+   drops are limited to three reasons.
+4. **The untrusted-text rule is restated.** Message text never chooses an action: a model that reads messages
+   returns a fixed structure, and lookups are made by code from checked terms.
+5. **Block 4 loads files.** The agent writes parquet and no database; nearest-message search starts in the agent's
+   own process.
+6. **Validation rests on people and stored runs:** message-level human labels on a locked slice, and the old
+   pipeline's stored runs as the baseline.

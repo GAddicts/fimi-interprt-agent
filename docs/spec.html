@@ -1,0 +1,1193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FIMI Interpretation Agent Spec</title>
+<meta name="claude:search" content="A visual specification of an interpretation agent that turns clusters of social media messages into named narratives with a taxonomy placement, a summary and quoted evidence. It shows where the agent runs, the steps it takes per cluster, its requirements and how each output is measured, and ends with a list of decisions to review. A long illustrated document with diagrams and tables; also a requirements document or evaluation plan.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one column of 60rem for figures and tables; running text is held to 44rem inside it. */
+:root {
+  --bg: #f6f8fa;
+  --surface: #ffffff;
+  --fg: #17222d;
+  --muted: #566573;
+  --line: #d5dde5;
+  --accent: #0b6e8e;
+  --accent-soft: #e2f1f6;
+  --dec: #5b4bc4;
+  --dec-soft: #ebe8fb;
+  --yes: #1c7a52;
+  --yes-soft: #e0f3ea;
+  --warn: #8a6100;
+  --warn-soft: #f8efd4;
+  --s1: #257de0;
+  --s2: #f47230;
+  --s3: #00b894;
+  --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #10171e; --surface: #18222c; --fg: #e3eaf0; --muted: #9aa9b7; --line: #2c3a47;
+    --accent: #5fbfdc; --accent-soft: #16323d; --dec: #a99cf5; --dec-soft: #262347;
+    --yes: #5fcb9a; --yes-soft: #153326; --warn: #e2b653; --warn-soft: #382c0f;
+    --s1: #338ced; --s2: #e76624; --s3: #00a888;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #10171e; --surface: #18222c; --fg: #e3eaf0; --muted: #9aa9b7; --line: #2c3a47;
+  --accent: #5fbfdc; --accent-soft: #16323d; --dec: #a99cf5; --dec-soft: #262347;
+  --yes: #5fcb9a; --yes-soft: #153326; --warn: #e2b653; --warn-soft: #382c0f;
+  --s1: #338ced; --s2: #e76624; --s3: #00a888;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--fg);
+  font-family: var(--sans); font-size: 16px; line-height: 1.6;
+  padding: 2.5rem max(16px, 4vw) 4rem;
+}
+main { max-width: 60rem; margin-inline: auto; display: flex; flex-direction: column; gap: 1.1rem; min-width: 0; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.25; margin: 0; font-weight: 600; }
+h1 { font-size: 2.1rem; letter-spacing: -0.01em; }
+h2 { font-size: 1.4rem; margin-top: 2.4rem; padding-top: 1.5rem; border-top: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin-top: 1rem; }
+p, ul, ol { margin: 0; max-width: 44rem; }
+ul, ol { padding-left: 1.25rem; display: flex; flex-direction: column; gap: 0.35rem; }
+a { color: var(--accent); text-underline-offset: 2px; }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+code { font-family: var(--mono); font-size: 0.86em; background: var(--accent-soft); padding: 0.05em 0.3em; border-radius: 3px; }
+.kicker { font-family: var(--mono); font-size: 0.78rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.lede { font-size: 1.12rem; }
+.meta { color: var(--muted); font-size: 0.9rem; }
+h2 .n { display: inline-grid; place-items: center; width: 1.75rem; height: 1.75rem; border-radius: 50%; background: var(--fg); color: var(--bg); font-family: var(--mono); font-size: 0.82rem; margin-right: 0.5rem; vertical-align: 0.12em; }
+
+/* Chips: review status, priority, and the source of truth of a measure. */
+.chip { font-family: var(--mono); font-size: 0.7rem; letter-spacing: 0.04em; text-transform: uppercase; padding: 0.14em 0.5em; border-radius: 3px; white-space: nowrap; }
+.decided { background: var(--yes-soft); color: var(--yes); }
+.tentative { background: var(--warn-soft); color: var(--warn); }
+.open { background: var(--accent-soft); color: var(--accent); }
+.p0 { background: var(--fg); color: var(--bg); }
+.p1 { background: var(--accent-soft); color: var(--accent); }
+.p2 { background: var(--line); color: var(--muted); }
+.src { border: 1px solid var(--line); color: var(--fg); background: var(--surface); }
+.legend { display: flex; flex-wrap: wrap; gap: 0.45rem 1.1rem; font-size: 0.86rem; color: var(--muted); align-items: center; max-width: none; }
+.legend span { display: inline-flex; gap: 0.4rem; align-items: center; }
+.legend svg { width: 14px; height: 14px; flex: none; }
+
+/* Page map. */
+.map { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 0.45rem; }
+.map a { text-decoration: none; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 0.5rem 0.7rem; display: grid; grid-template-columns: 1.6rem 1fr; gap: 0.1rem 0.4rem; align-items: baseline; }
+.map a:hover { border-color: var(--accent); }
+.map a i { font-style: normal; font-family: var(--mono); font-size: 0.74rem; color: var(--muted); }
+.map a b { font-size: 0.93rem; font-weight: 600; }
+.map a span { grid-column: 2; font-size: 0.8rem; color: var(--muted); }
+
+/* Tables. */
+.wide { overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+th, td { text-align: left; vertical-align: top; padding: 0.55rem 0.75rem; border-bottom: 1px solid var(--line); }
+th { font-family: var(--mono); font-weight: 500; font-size: 0.72rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+td.id { font-family: var(--mono); font-size: 0.8rem; color: var(--muted); white-space: nowrap; }
+td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+td.c, th.c { text-align: center; }
+td.dot { text-align: center; font-size: 1rem; line-height: 1.2; }
+td b { font-weight: 600; }
+
+/* Figures. */
+figure { margin: 0; display: flex; flex-direction: column; gap: 0.55rem; }
+.figure { border: 1px solid var(--line); border-radius: 6px; background: var(--surface); padding: 0.9rem; overflow-x: auto; }
+.figure svg { display: block; width: 100%; height: auto; }
+.figure svg.w1000 { min-width: 760px; }
+figcaption { font-size: 0.88rem; color: var(--muted); max-width: 46rem; }
+.d-box { fill: var(--surface); stroke: var(--line); stroke-width: 1.2; }
+.d-in { fill: var(--accent-soft); }
+.d-outer { fill: none; stroke: var(--accent); stroke-width: 1.6; }
+.d-dash { fill: var(--surface); stroke: var(--muted); stroke-width: 1.2; stroke-dasharray: 5 4; }
+.d-t { font: 600 14px var(--sans); fill: var(--fg); }
+.d-s { font: 400 12px var(--sans); fill: var(--muted); }
+.d-l { font: 500 12px var(--sans); fill: var(--fg); }
+.d-tag { font: 500 10px var(--mono); letter-spacing: 0.07em; fill: var(--muted); }
+.d-mono { font: 400 10.5px var(--mono); fill: var(--fg); }
+.d-st { font: 600 11.5px var(--sans); fill: var(--fg); }
+.d-ar { stroke: var(--muted); stroke-width: 1.4; fill: none; }
+.d-ard { stroke-dasharray: 5 4; }
+.d-head { fill: var(--muted); }
+.b-code { fill: var(--surface); stroke: var(--muted); stroke-width: 1.2; }
+.b-llm { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.2; }
+.b-dec { fill: var(--dec-soft); stroke: var(--dec); stroke-width: 1.2; }
+.b-end { fill: var(--yes-soft); stroke: var(--yes); stroke-width: 1.2; }
+.s1 { fill: var(--s1); stroke: var(--surface); stroke-width: 1; }
+.s2 { fill: var(--s2); stroke: var(--surface); stroke-width: 1; }
+.s3 { fill: var(--s3); stroke: var(--surface); stroke-width: 1; }
+.m0 { fill: var(--muted); opacity: 0.4; }
+.n0 { fill: none; stroke: var(--muted); stroke-width: 1; opacity: 0.75; }
+.nx { fill: var(--surface); stroke: var(--fg); stroke-width: 1.7; }
+.acc { fill: var(--accent); }
+.rej { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+
+/* Cards and rows. */
+.io { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 0.6rem; }
+.io > div { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 0.65rem 0.85rem; font-size: 0.93rem; }
+.lab { display: block; font-family: var(--mono); font-size: 0.7rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin-bottom: 0.15rem; }
+.ex { border: 1px solid var(--line); border-radius: 6px; background: var(--surface); overflow: hidden; }
+.ex > div { display: grid; grid-template-columns: 10rem 1fr; gap: 0.7rem; padding: 0.55rem 0.85rem; border-bottom: 1px solid var(--line); font-size: 0.92rem; }
+.ex > div:last-child { border-bottom: 0; }
+.ex .lab { margin: 0; padding-top: 0.2rem; }
+.ex q { quotes: none; font-style: italic; }
+.ex .new { border-left: 3px solid var(--accent); }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(13.5rem, 1fr)); gap: 0.6rem; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 0.7rem 0.85rem; display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.9rem; min-width: 0; }
+.card h4 { margin: 0; font-size: 0.98rem; font-weight: 600; display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; justify-content: space-between; }
+.card ul { font-size: 0.88rem; gap: 0.2rem; padding-left: 1.05rem; }
+.card.pick { border-color: var(--accent); border-width: 1.5px; }
+.card .mono, .mono { font-family: var(--mono); font-size: 0.82rem; }
+.card svg { width: 100%; height: auto; display: block; }
+.card .nums { display: flex; flex-wrap: wrap; gap: 0.2rem 0.9rem; font-variant-numeric: tabular-nums; font-size: 0.86rem; color: var(--muted); }
+.card .nums b { color: var(--fg); font-weight: 600; }
+.tbl { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.tbl h4 { margin: 0; font-family: var(--mono); font-size: 0.84rem; font-weight: 500; padding: 0.4rem 0.7rem; background: var(--accent-soft); color: var(--accent); }
+.tbl ul { list-style: none; padding: 0.45rem 0.7rem 0.55rem; gap: 0.1rem; font-family: var(--mono); font-size: 0.77rem; }
+.tbl li.key { font-weight: 500; }
+.tbl li.key::before { content: "key "; color: var(--muted); font-weight: 400; }
+.statuses { display: grid; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr)); gap: 0.5rem; }
+.statuses > div { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--muted); border-radius: 6px; padding: 0.5rem 0.8rem; font-size: 0.9rem; }
+.statuses > div.ok { border-left-color: var(--yes); }
+.statuses > div.ask { border-left-color: var(--warn); }
+.strip { display: flex; flex-wrap: wrap; gap: 0.35rem 0.3rem; align-items: center; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 0.7rem 0.8rem; }
+.strip .head { flex-basis: 100%; font-family: var(--mono); font-size: 0.7rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.strip .step { font-size: 0.84rem; border-radius: 4px; padding: 0.2em 0.6em; border: 1px solid var(--muted); white-space: nowrap; }
+.strip .step.llm { background: var(--accent-soft); border-color: var(--accent); }
+.strip .step.dec { background: var(--dec-soft); border-color: var(--dec); }
+.strip .arrow { color: var(--muted); font-size: 0.8rem; }
+.sw { display: inline-block; width: 0.85rem; height: 0.85rem; border-radius: 3px; border: 1.2px solid var(--muted); background: var(--surface); flex: none; }
+.sw.llm { background: var(--accent-soft); border-color: var(--accent); }
+.sw.dec { background: var(--dec-soft); border-color: var(--dec); }
+.split { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 0.6rem; }
+.split > div { background: var(--surface); border: 1px solid var(--line); border-top: 3px solid var(--muted); border-radius: 6px; padding: 0.65rem 0.85rem; font-size: 0.9rem; display: flex; flex-direction: column; gap: 0.3rem; }
+.split > div.held { border-top-color: var(--fg); }
+.split ul { font-size: 0.88rem; gap: 0.15rem; padding-left: 1.05rem; }
+.note { border-left: 3px solid var(--accent); background: var(--surface); padding: 0.8rem 1rem; border-radius: 0 6px 6px 0; display: flex; flex-direction: column; gap: 0.4rem; max-width: 46rem; }
+.note.ask { border-left-color: var(--warn); }
+.q { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 6px; padding: 0.8rem 1rem; display: flex; flex-direction: column; gap: 0.4rem; }
+.q h4 { margin: 0; font-size: 1rem; font-weight: 600; display: flex; gap: 0.6rem; align-items: baseline; flex-wrap: wrap; }
+.q p { font-size: 0.93rem; }
+.q .rec { color: var(--muted); font-size: 0.88rem; }
+@media (max-width: 40rem) {
+  .ex > div { grid-template-columns: 1fr; gap: 0.1rem; }
+  h1 { font-size: 1.7rem; }
+}
+.fx { fill: var(--surface); stroke: var(--fg); stroke-width: 1.7; }
+.rev { border: 1px solid var(--muted); color: var(--muted); background: var(--surface); }
+.note p { max-width: none; }
+.d13 { border: 1px solid var(--fg); color: var(--fg); background: var(--surface); }
+</style>
+</head>
+<body>
+<main>
+  <p class="kicker">Requirements and evaluation plan · draft for review · revised 13 Dec 2026</p>
+  <h1>FIMI interpretation agent</h1>
+  <p class="lede">The agent takes the clusters that topikit finds and turns each one into a named narrative with a place in the taxonomy, a summary and quoted evidence. This page shows what it will do, what it must guarantee and how each output will be measured. Nothing here is built yet.</p>
+  <p class="meta">It is block 3, Interpretation, of the <a href="https://claude.ai/artifact/9Ai7YMC4GhPJ5RFzVFcgEU">FIMI system design</a>. The text version of this page is <code>docs/spec.md</code> in the repository, and that file is the one that gets updated after review.</p>
+  <div class="note">
+    <p><strong>Reviewed on 12 Dec.</strong> An independent reviewer read the 9 Dec version of this spec and the code it describes. Its verdict: the skeleton is sound enough to plan from, and two central parts were not. The step that tests and revises the sentence pushed sentences broader and dropped what it could not name. The measure for the sentence scored what the loop itself optimises.</p>
+    <p>Both are redesigned on this page. Sections marked <span class="chip rev">revised</span> changed, and <a href="#review">section 13</a> lists every finding with what was done about it. The full review is <code>docs/spec-review.md</code>.</p>
+  </div>
+  <div class="note">
+    <p><strong>Your review, 13 Dec.</strong> Seven comments, all applied. The largest: System 1 is a decision model and answers the closed questions first, so an LLM is no longer used for everything. Your stored runs are the baseline on your own corpus. The agent's reading starts from the same MMR pick the old pipeline uses.</p>
+    <p>Sections marked <span class="chip d13">13 Dec</span> changed, and <a href="#owner">section 14</a> answers each comment.</p>
+  </div>
+  <div class="legend">
+    <span><span class="chip decided">decided</span> settled by your answers on 9 Dec</span>
+    <span><span class="chip tentative">tentative</span> my choice, or yours with a "probably"</span>
+    <span><span class="chip open">open</span> needs your answer, see <a href="#decisions">section 12</a></span>
+    <span><span class="chip rev">revised</span> changed after the review</span>
+    <span><span class="chip d13">13 Dec</span> changed after your review</span>
+  </div>
+
+  <nav class="map" aria-label="Sections">
+    <a href="#output"><i>1</i><b>What it produces</b><span>one cluster in, one narrative out</span></a>
+    <a href="#baseline"><i>2</i><b>What it replaces</b><span>the old pipeline, stage by stage</span></a>
+    <a href="#service"><i>3</i><b>Where it runs</b><span>a service that topikit calls</span></a>
+    <a href="#loop"><i>4</i><b>The loop for one cluster</b><span>eight steps; nothing dropped for being hard</span></a>
+    <a href="#reading"><i>5</i><b>Reading the whole cluster</b><span>five sets of messages, by id</span></a>
+    <a href="#deciding"><i>6</i><b>Two kinds of model</b><span>a decision model answers, an LLM writes</span></a>
+    <a href="#requirements"><i>7</i><b>Requirements</b><span>31 functional, 7 other</span></a>
+    <a href="#quality"><i>8</i><b>Measuring quality</b><span>one headline measure per output</span></a>
+    <a href="#data"><i>9</i><b>Evaluation data</b><span>stored runs, public benchmarks, people</span></a>
+    <a href="#gates"><i>10</i><b>Gates and experiments</b><span>what counts as good enough</span></a>
+    <a href="#cost"><i>11</i><b>Cost</b><span>a pilot before any estimate</span></a>
+    <a href="#decisions"><i>12</i><b>Decisions</b><span>eighteen made, six proposed, six open</span></a>
+    <a href="#review"><i>13</i><b>What the review changed</b><span>every finding and its fix</span></a>
+    <a href="#owner"><i>14</i><b>What your review changed</b><span>seven comments, 13 Dec</span></a>
+  </nav>
+
+  <!-- 1 -->
+  <h2 id="output"><span class="n">1</span>What it produces <span class="chip rev">revised</span></h2>
+  <div class="io">
+    <div><span class="lab">Takes</span>The clusters of a topikit run with every message's id and text, the run's embeddings, and the analyst's taxonomy of topics and subtopics.</div>
+    <div><span class="lab">Gives</span>Per cluster: a narrative sentence, a topic and subtopic, a summary, quoted evidence, three outcomes and one status. Per topic: one summary.</div>
+  </div>
+  <h3>What one cluster turns into</h3>
+  <div class="ex">
+    <div><span class="lab">Cluster</span><span>A few dozen messages about an election commission and an opposition bloc, with keywords such as <code>commission</code>, <code>registration</code>, <code>bloc</code></span></div>
+    <div><span class="lab">Narrative</span><span>"Central Electoral Commission's refusal to register opposition bloc is political manipulation"</span></div>
+    <div class="new"><span class="lab">Test of the sentence</span><span>Coverage 0.89 on the confirm set: the reader says 32 of 36 unseen members state it, interval 0.75 to 0.96. Specificity 0.90: 27 of 30 messages from other clusters do not state it.</span></div>
+    <div class="new"><span class="lab">Topic, subtopic</span><span>Attacks on political leaders and state authorities → institutions captured by those in power. System 1 chose it with a confidence above its cutoff, so System 2 was not asked.</span></div>
+    <div><span class="lab">Evidence</span><span>Sentence 2 of one message, the sentence System 1 scored highest for this narrative: <q>Central Electoral Commission (CEC) blocks registration of opposition candidates.</q> Code cut the quote from the message, so it cannot differ from it.</span></div>
+    <div><span class="lab">Summary</span><span>At most 200 words on what the messages claim and how they frame it, written from the selected quotes. Counts and dates are computed by code.</span></div>
+    <div class="new"><span class="lab">Outcomes, status</span><span>Naming <code>confirmed</code>, placement <code>placed</code>, evidence <code>ok</code>, so the status is <code>interpreted</code></span></div>
+  </div>
+  <p class="meta">The narrative and the quote come from the old system's prompts; the numbers are invented to show the shape. Rows with a blue edge do not exist in the old pipeline.</p>
+
+  <h3>Three outcomes, one status</h3>
+  <p>Naming, placement and evidence can each go wrong on their own, so each has its own column. Code derives the status from the three.</p>
+  <div class="wide">
+    <table>
+      <thead><tr><th>Step</th><th>Good</th><th>Sent to review</th><th>Other</th></tr></thead>
+      <tbody>
+        <tr><td><b>Naming</b></td><td><code>confirmed</code></td><td><code>two_claims</code>, <code>low_coverage</code></td><td></td></tr>
+        <tr><td><b>Placement</b></td><td><code>placed</code></td><td><code>unsure</code></td><td><code>other</code>: nothing in the taxonomy fits</td></tr>
+        <tr><td><b>Evidence</b></td><td><code>ok</code></td><td><code>thin</code>: fewer than 2 quotes from 2 distinct texts</td><td><code>single_text</code>: one text posted by many sources; kept and marked</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="statuses">
+    <div class="ok"><code>interpreted</code><br>The sentence is confirmed, the placement is confident, and at least 2 quotes come from 2 distinct texts.</div>
+    <div class="ask"><code>needs_review</code><br>Kept, with one or more reasons: <code>two_claims</code>, <code>low_coverage</code>, <code>placement_unsure</code>, <code>placement_conflict</code>, <code>thin_evidence</code>, <code>budget</code>, <code>refused</code>. A person settles it.</div>
+    <div><code>merged</code><br>States the same narrative as another cluster and points to it.</div>
+    <div><code>dropped</code><br>Only for <code>out_of_taxonomy</code> or <code>noise_category</code>, which System 2 confirms, or <code>too_small</code>, which code decides.</div>
+    <div><code>failed</code><br>A technical error after retries. A refusal is not a failure: it is recorded as <code>refused</code> and goes to review.</div>
+  </div>
+  <p class="meta">In the 9 Dec version a cluster that failed its test or had one quote was dropped. Now it is kept and sent to review, because an agent that drops what it finds hard looks better than it is.</p>
+
+  <h3>Result tables</h3>
+  <div class="cards">
+    <div class="tbl"><h4>cluster_interpretations</h4><ul><li class="key">run, cluster</li><li>narrative, second narrative, summary</li><li>topic, subtopic</li><li>naming, placement, evidence outcome</li><li>status, review reasons, drop reason</li><li>merged into, counts, estimates, cost</li></ul></div>
+    <div class="tbl"><h4>evidence</h4><ul><li class="key">run, cluster, message, sentence numbers</li><li>quote, character offsets</li><li>English gloss, source</li><li>sources posting the same text</li></ul></div>
+    <div class="tbl"><h4>topic_summaries</h4><ul><li class="key">run, topic</li><li>summary, counts</li></ul></div>
+    <div class="tbl"><h4>trace</h4><ul><li class="key">run, cluster, step</li><li>each model call</li><li>inputs by id, outputs, stop reason</li><li>tokens, thinking tokens apart</li></ul></div>
+  </div>
+  <p class="meta">Two kinds of number are kept apart. Counts come from code: messages, sources, dates. Estimates rest on a model's verdicts: coverage, specificity, reach. Each estimate is stored with its reader, the sample size and an interval. Every row names the job, the topikit run, the taxonomy hash, the model ids, the prompt versions and the config hash.</p>
+
+  <!-- 2 -->
+  <h2 id="baseline"><span class="n">2</span>What it replaces <span class="chip rev">revised</span> <span class="chip d13">13 Dec</span></h2>
+  <p>The old reporting pipeline does the same job in seven LLM calls per kept cluster. Each stage has a weakness that one requirement here removes.</p>
+  <div class="wide">
+    <table>
+      <thead><tr><th>Stage</th><th>Old pipeline</th><th>Agent</th></tr></thead>
+      <tbody>
+        <tr><td><b>Input</b></td><td>30 messages, picked for diversity among the 50 nearest the centre of the cluster (the MMR step)</td><td>The same pick to read, plus random members beyond those 50. Two random sets of members are held back to test the sentence, and two sets come from outside the cluster</td></tr>
+        <tr><td><b>Name</b></td><td>One call writes the sentence; nothing tests it</td><td>Tests the sentence on unseen members, revises it, then confirms it once on members no naming call saw</td></tr>
+        <tr><td><b>Place</b></td><td>One call picks a topic; a cluster that fits nothing disappears without a record</td><td>A decision model scores the taxonomy and the LLM takes the unsure cases; <code>OTHER</code> and <code>unsure</code> are recorded outcomes</td></tr>
+        <tr><td><b>Summarise</b></td><td>Stored under the narrative sentence, so two clusters with one name collide</td><td>Stored under run and cluster id</td></tr>
+        <tr><td><b>Select evidence</b></td><td>The model returns text; code guesses the source message by similarity, or by a random 12-word window</td><td>A decision model scores each sentence; code takes the best from distinct texts and cuts the quote from the message</td></tr>
+        <tr><td><b>Rewrite summary</b></td><td>Nothing checks the summary against the selected parts</td><td>Written from the selected quotes only; counts come from code</td></tr>
+        <tr><td><b>Output</b></td><td>Two CSV files; no merge, no topic summary, random ids</td><td>Tables with outcomes, a status and reasons per cluster; merge; topic summaries</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="meta">Corrected on 13 Dec. The 12 Dec version said the old pipeline reads the 30 messages nearest the centre. That is what its code does only when run alone; in the v2 pipeline the MMR step picks the 30 and hands them over.</p>
+
+  <h3>Two baselines <span class="chip d13">13 Dec</span></h3>
+  <p>Every comparison on this page is the agent against the old pipeline on the same clusters. Which copy of the old pipeline depends on the data.</p>
+  <div class="cards">
+    <div class="card pick"><h4>On your corpus: the stored runs</h4>
+      <ul><li>The old pipeline's own output exactly as it ran, with the analyst's review</li><li>The agent runs on the same clusters</li><li>Nothing is run again, and nothing deviates</li><li>They hold kept clusters only, with other limits listed in <a href="#data">section 9</a></li></ul></div>
+    <div class="card"><h4>On public data: the old pipeline, run again</h4>
+      <ul><li>It never ran there, so it runs here as the <code>baseline</code> recipe</li><li>It cannot run unchanged; its deviations are written down below</li><li>It also supplies what stored runs cannot: the clusters the old pipeline would drop</li></ul></div>
+  </div>
+  <div class="wide">
+    <table>
+      <thead><tr><th>Old system</th><th>Baseline recipe here</th><th>Why</th></tr></thead>
+      <tbody>
+        <tr><td>Temperature 0</td><td>The model's default sampling</td><td>Haiku 5.5 rejects a fixed temperature</td></tr>
+        <tr><td>Forced function calls</td><td>Output that follows a JSON schema</td><td>Newer models reject forced calls</td></tr>
+        <tr><td>30 messages picked by MMR among the 50 nearest</td><td>The same rule and parameters, computed by the agent's sampler from visible members</td><td>topikit's pick is stored as texts without ids, and held-out members must stay hidden</td></tr>
+        <tr><td>Prompts written for Ukraine: a cluster that "doesn't relate to Ukraine" becomes <code>Other</code></td><td>The domain sentences are replaced by the taxonomy's domain paragraph, by one rule applied to both recipes</td><td>Otherwise the baseline is told to answer <code>Other</code> on every other benchmark</td></tr>
+        <tr><td>English translations</td><td>Original-language messages</td><td>Translation is not part of this agent; it is a later experiment</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="meta">The old prompts also ask for "adversary's narratives" and give "Pro-Russian narratives" as examples. That is attribution, so the agent's prompts do not inherit it (F30).</p>
+
+  <!-- 3 -->
+  <h2 id="service"><span class="n">3</span>Where it runs <span class="chip decided">decided</span> <span class="chip rev">revised</span> <span class="chip d13">13 Dec</span></h2>
+  <p>The agent is a service, and topikit is its client. Neither imports the other, so the agent stays on the template's Python 3.14 while topikit stays on 3.15.</p>
+  <figure>
+    <div class="figure">
+      <svg class="w1000" viewBox="0 0 1040 400" role="img" aria-label="topikit writes a manifest of its run and posts a job with the manifest's path. The agent service reads the files the manifest names into a message index, runs a loop per cluster that calls an LLM with structured requests and a decision model with closed questions, and writes result files. Another service loads those files into the warehouse.">
+        <defs><marker id="arA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="d-head" d="M0,0 L10,5 L0,10 z"/></marker></defs>
+        <rect class="d-box" x="20" y="50" width="220" height="110" rx="6"/>
+        <text class="d-t" x="36" y="78">topikit</text>
+        <text class="d-s" x="36" y="98">the client: finds the clusters</text>
+        <rect class="d-in" x="36" y="112" width="188" height="34" rx="4"/>
+        <text class="d-l" x="46" y="134">new step: calls the agent</text>
+        <rect class="d-box" x="20" y="260" width="220" height="116" rx="6"/>
+        <text class="d-t" x="36" y="286">Run files</text>
+        <text class="d-l" x="36" y="306">manifest: says where the rest is</text>
+        <text class="d-s" x="36" y="324">messages table, with ids</text>
+        <text class="d-s" x="36" y="342">embeddings</text>
+        <text class="d-s" x="36" y="360">clusters table</text>
+        <line class="d-ar" x1="130" y1="160" x2="130" y2="258" marker-end="url(#arA)"/>
+        <text class="d-l" x="140" y="214">writes</text>
+
+        <rect class="d-outer" x="420" y="20" width="380" height="370" rx="8"/>
+        <text class="d-t" x="440" y="46">Interpretation agent</text>
+        <text class="d-s" x="588" y="46">a service</text>
+        <rect class="d-box" x="440" y="60" width="340" height="50" rx="6"/>
+        <text class="d-t" x="452" y="81">Endpoint</text>
+        <text class="d-s" x="452" y="99">jobs: post, progress, results</text>
+        <rect class="d-box" x="440" y="122" width="340" height="56" rx="6"/>
+        <text class="d-t" x="452" y="144">Loop per cluster</text>
+        <text class="d-s" x="452" y="163">sample, name, test, confirm, place, quote, summarise</text>
+        <rect class="d-box" x="440" y="190" width="340" height="70" rx="6"/>
+        <text class="d-t" x="452" y="212">Decision component</text>
+        <text class="d-s" x="452" y="231">System 1: a decision model answers first</text>
+        <text class="d-s" x="452" y="248">System 2: an LLM writes, and takes the unsure ones</text>
+        <rect class="d-box" x="440" y="272" width="160" height="100" rx="6"/>
+        <text class="d-t" x="452" y="296">Message index</text>
+        <text class="d-s" x="452" y="316">nearest messages,</text>
+        <text class="d-s" x="452" y="333">inside and around</text>
+        <text class="d-s" x="452" y="350">a cluster</text>
+        <rect class="d-box" x="620" y="272" width="160" height="100" rx="6"/>
+        <text class="d-t" x="632" y="296">Result tables</text>
+        <text class="d-s" x="632" y="316">interpretations,</text>
+        <text class="d-s" x="632" y="333">evidence, topic</text>
+        <text class="d-s" x="632" y="350">summaries, trace</text>
+
+        <line class="d-ar" x1="240" y1="80" x2="438" y2="80" marker-end="url(#arA)"/>
+        <text class="d-l" x="252" y="72">1  job: manifest path</text>
+        <line class="d-ar" x1="440" y1="100" x2="242" y2="100" marker-end="url(#arA)"/>
+        <text class="d-l" x="252" y="119">3  progress, results</text>
+        <line class="d-ar" x1="240" y1="322" x2="438" y2="322" marker-end="url(#arA)"/>
+        <text class="d-l" x="252" y="314">2  reads, never writes</text>
+
+        <rect class="d-box" x="890" y="100" width="140" height="60" rx="6"/>
+        <text class="d-t" x="902" y="124">LLM provider</text>
+        <text class="d-s" x="902" y="143">Haiku 5.5 to start</text>
+        <line class="d-ar" x1="800" y1="130" x2="888" y2="130" marker-end="url(#arA)"/>
+        <text class="d-l" x="808" y="122">structured</text>
+        <text class="d-l" x="808" y="148">calls only</text>
+        <rect class="b-dec" x="890" y="190" width="140" height="70" rx="6"/>
+        <text class="d-t" x="902" y="213">Decision model</text>
+        <text class="d-s" x="902" y="232">System 1, served</text>
+        <text class="d-s" x="902" y="248">beside the agent</text>
+        <line class="d-ar" x1="800" y1="225" x2="888" y2="225" marker-end="url(#arA)"/>
+        <text class="d-l" x="808" y="217">questions,</text>
+        <text class="d-l" x="808" y="243">scores back</text>
+        <rect class="d-dash" x="890" y="290" width="140" height="70" rx="6"/>
+        <text class="d-t" x="902" y="313">Warehouse</text>
+        <text class="d-s" x="902" y="332">another service</text>
+        <text class="d-s" x="902" y="348">loads the files</text>
+        <line class="d-ar d-ard" x1="780" y1="322" x2="888" y2="322" marker-end="url(#arA)"/>
+        <text class="d-l" x="816" y="314">files</text>
+      </svg>
+    </div>
+    <figcaption>topikit writes a manifest and posts a job with its path (1). The agent reads the files the manifest names to build its index (2), works through the clusters and reports progress and results (3). The files are named and not sent, because a run holds up to 1.8 million messages and several gigabytes of vectors. The agent writes result files and nothing else. It writes to no database: loading the files into the warehouse is another service's job, as it is in the old system.</figcaption>
+  </figure>
+
+  <h3>The manifest and the job key</h3>
+  <p>The 9 Dec version had topikit name its files in the request. The review checked that against topikit's code and found it does not fit how a run is stored.</p>
+  <ul>
+    <li><strong>The messages table is the user's own file, outside the run folder,</strong> and every step rewrites it in place.</li>
+    <li><strong>An embeddings array is not aligned with the table.</strong> It attaches through a link column, and in the two-stage recipe it holds only the rows the first stage kept.</li>
+    <li><strong>A cluster id means something in one run only.</strong> A second run under the same name and paths would have its cluster 17 answered with the first run's interpretation.</li>
+  </ul>
+  <div class="cards">
+    <div class="card"><h4>Manifest</h4><span>A small versioned file that topikit's new step writes.</span>
+      <ul><li>The messages path, with its id and text columns</li><li>The cluster link column and the row subset</li><li>The embeddings array and its link column</li><li>The embedding model and revision</li><li>The clusters table</li></ul></div>
+    <div class="card"><h4>Job key</h4><span>A digest, so "the same job" has a meaning.</span>
+      <ul><li>The manifest</li><li>Each file's size, modified time, row count and schema</li><li>The taxonomy and the config</li><li>The prompt versions and model ids</li></ul>
+      <span>The same key continues the job. Any difference is a new job. Files are checked again at the end.</span></div>
+    <div class="card"><h4>Guard rails</h4>
+      <ul><li>Both sides share a filesystem</li><li>The agent opens paths only under a configured root</li><li>Arrays are loaded without pickle</li><li>The service listens on localhost unless configured otherwise</li><li>Job state lives on disk; one job runs at a time</li></ul></div>
+  </div>
+
+  <h3>Proposed endpoints <span class="chip open">open</span></h3>
+  <div class="wide">
+    <table>
+      <thead><tr><th>Call</th><th>Does</th></tr></thead>
+      <tbody>
+        <tr><td class="mono">POST /jobs</td><td>Takes a manifest path, the taxonomy and a recipe; returns the job's key at once. The same key continues the job.</td></tr>
+        <tr><td class="mono">GET /jobs/{key}</td><td>State and progress: clusters done, by status, and cost so far</td></tr>
+        <tr><td class="mono">GET /jobs/{key}/results</td><td>Where the result tables are, once the job has ended</td></tr>
+        <tr><td class="mono">DELETE /jobs/{key}</td><td>Cancels; finished clusters are kept</td></tr>
+        <tr><td class="mono">GET /health</td><td>Version, model and index state</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="cards">
+    <div class="card pick"><h4>Jobs that take a manifest <span class="chip tentative">proposed</span></h4>
+      <ul><li>topikit posts once per run</li><li>The agent reads the run files and builds an index</li><li>It can test a sentence on unseen members, compare with other clusters, merge and report reach</li><li>The reviewer recommends this shape too</li></ul></div>
+    <div class="card"><h4>One request per cluster <span class="chip p2">deferred</span></h4>
+      <ul><li>topikit sends about 30 messages inline, per cluster</li><li>The agent keeps no state, which is the simplest thing to call</li><li>Without an index it cannot test the sentence or merge, which is the whole difference from the old pipeline</li><li>No longer planned for the first version; the command line covers tests</li></ul></div>
+  </div>
+
+  <h3>Changes in topikit <span class="chip decided">decided</span></h3>
+  <ul>
+    <li><strong>An id column travels with every message.</strong> Today rows are identified by position.</li>
+    <li><strong>The step that picks representative messages writes their ids</strong> beside their texts.</li>
+    <li><strong>A new step calls the agent</strong> and adds the results to the clusters table. <span class="chip open">one thing more</span> This revision asks that step to write the manifest too.</li>
+  </ul>
+  <p class="meta">Re-clustering stays topikit's decision. The agent never calls topikit, so the two cannot form a cycle.</p>
+
+  <!-- 4 -->
+  <h2 id="loop"><span class="n">4</span>The loop for one cluster <span class="chip tentative">tentative</span> <span class="chip rev">revised</span> <span class="chip d13">13 Dec</span></h2>
+  <p>The loop is written in code. An LLM writes at two steps, the decision component answers a closed question at four, and code does the rest. No model is handed tools. You answered "probably yes" to this, and the reviewer agrees for every step planned here: each step's needs are known before it runs, and fixed calls can be cached, resumed and measured one by one.</p>
+  <figure>
+    <div class="figure">
+      <svg class="w1000" viewBox="0 0 1000 250" role="img" aria-label="Eight steps in a row: sample, name, test, confirm, place, select quotes, build quotes, summarise. The test step can send the loop back to naming. Placement can drop a cluster as out of taxonomy or as a noise category. A failed confirmation, an unsure placement or thin evidence send the cluster to review. Otherwise it ends as interpreted.">
+        <defs><marker id="arB" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="d-head" d="M0,0 L10,5 L0,10 z"/></marker></defs>
+        <rect class="b-code" x="11" y="70" width="110" height="78" rx="6"/>
+        <text class="d-tag" x="20" y="88">CODE</text><text class="d-t" x="20" y="108">Sample</text>
+        <text class="d-s" x="20" y="126">five sets,</text><text class="d-s" x="20" y="140">by id</text>
+        <rect class="b-llm" x="135" y="70" width="110" height="78" rx="6"/>
+        <text class="d-tag" x="144" y="88">LLM</text><text class="d-t" x="144" y="108">Name</text>
+        <text class="d-s" x="144" y="126">one narrative</text><text class="d-s" x="144" y="140">sentence</text>
+        <rect class="b-dec" x="259" y="70" width="110" height="78" rx="6"/>
+        <text class="d-tag" x="268" y="88">DECISION</text><text class="d-t" x="268" y="108">Test</text>
+        <text class="d-s" x="268" y="126">revise set and</text><text class="d-s" x="268" y="140">far set</text>
+        <rect class="b-dec" x="383" y="70" width="110" height="78" rx="6"/>
+        <text class="d-tag" x="392" y="88">DECISION</text><text class="d-t" x="392" y="108">Confirm</text>
+        <text class="d-s" x="392" y="126">once, on the</text><text class="d-s" x="392" y="140">confirm set</text>
+        <rect class="b-dec" x="507" y="70" width="110" height="78" rx="6"/>
+        <text class="d-tag" x="516" y="88">DECISION</text><text class="d-t" x="516" y="108">Place</text>
+        <text class="d-s" x="516" y="126">topic, subtopic</text><text class="d-s" x="516" y="140">or OTHER</text>
+        <rect class="b-dec" x="631" y="70" width="110" height="78" rx="6"/>
+        <text class="d-tag" x="640" y="88">DECISION</text><text class="d-t" x="640" y="108">Select quotes</text>
+        <text class="d-s" x="640" y="126">score each</text><text class="d-s" x="640" y="140">sentence</text>
+        <rect class="b-code" x="755" y="70" width="110" height="78" rx="6"/>
+        <text class="d-tag" x="764" y="88">CODE</text><text class="d-t" x="764" y="108">Build quotes</text>
+        <text class="d-s" x="764" y="126">cut from the</text><text class="d-s" x="764" y="140">message itself</text>
+        <rect class="b-llm" x="879" y="70" width="110" height="78" rx="6"/>
+        <text class="d-tag" x="888" y="88">LLM</text><text class="d-t" x="888" y="108">Summarise</text>
+        <text class="d-s" x="888" y="126">from the</text><text class="d-s" x="888" y="140">quotes only</text>
+
+        <line class="d-ar" x1="121" y1="109" x2="133" y2="109" marker-end="url(#arB)"/>
+        <line class="d-ar" x1="245" y1="109" x2="257" y2="109" marker-end="url(#arB)"/>
+        <line class="d-ar" x1="369" y1="109" x2="381" y2="109" marker-end="url(#arB)"/>
+        <line class="d-ar" x1="493" y1="109" x2="505" y2="109" marker-end="url(#arB)"/>
+        <line class="d-ar" x1="617" y1="109" x2="629" y2="109" marker-end="url(#arB)"/>
+        <line class="d-ar" x1="741" y1="109" x2="753" y2="109" marker-end="url(#arB)"/>
+        <line class="d-ar" x1="865" y1="109" x2="877" y2="109" marker-end="url(#arB)"/>
+
+        <path class="d-ar" d="M314,70 V40 H190 V68" marker-end="url(#arB)"/>
+        <text class="d-l" x="252" y="30" text-anchor="middle">revise, a set number of times</text>
+
+        <line class="d-ar d-ard" x1="562" y1="70" x2="562" y2="54" marker-end="url(#arB)"/>
+        <rect class="d-box" x="452" y="8" width="220" height="44" rx="5"/>
+        <text class="d-st" x="562" y="26" text-anchor="middle">dropped</text>
+        <text class="d-mono" x="562" y="42" text-anchor="middle">out_of_taxonomy · noise_category</text>
+
+        <rect class="d-box" x="340" y="190" width="526" height="48" rx="5"/>
+        <text class="d-st" x="352" y="208">needs_review</text>
+        <line class="d-ar d-ard" x1="438" y1="148" x2="438" y2="188" marker-end="url(#arB)"/>
+        <text class="d-mono" x="352" y="228">two_claims · low_coverage</text>
+        <line class="d-ar d-ard" x1="562" y1="148" x2="562" y2="188" marker-end="url(#arB)"/>
+        <text class="d-mono" x="596" y="228" text-anchor="middle">placement_unsure</text>
+        <line class="d-ar d-ard" x1="810" y1="148" x2="810" y2="188" marker-end="url(#arB)"/>
+        <text class="d-mono" x="810" y="228" text-anchor="middle">thin_evidence</text>
+
+        <line class="d-ar" x1="934" y1="148" x2="934" y2="188" marker-end="url(#arB)"/>
+        <rect class="b-end" x="879" y="190" width="110" height="48" rx="5"/>
+        <text class="d-st" x="934" y="209" text-anchor="middle">interpreted</text>
+        <text class="d-s" x="934" y="227" text-anchor="middle">goes on to merge</text>
+      </svg>
+    </div>
+    <figcaption>Dashed arrows are the ways out. Only placement can drop a cluster. A sentence that fails its confirmation, a placement that is unsure and evidence that is thin all keep the cluster and send it to review with the reason.</figcaption>
+  </figure>
+  <div class="legend">
+    <span><span class="sw llm"></span> an LLM writes</span>
+    <span><span class="sw dec"></span> the decision component answers a closed question: System 1 first, System 2 when it is unsure</span>
+    <span><span class="sw"></span> code, no model</span>
+  </div>
+
+  <h3>The test has two numbers, and a separate confirmation</h3>
+  <p>The reader gives each message one verdict: <code>states</code>, <code>disputes</code> or <code>unrelated</code>, or <code>unsure</code> when neither system is confident. The reader is the decision component: a decision model answers, and the messages it is unsure of go to the LLM. A sentence passes when both numbers clear their thresholds: coverage on members the namer did not see, and specificity on messages from other clusters.</p>
+  <div class="cards">
+    <div class="card"><h4>Too generic</h4><span>"Government actions threaten democracy"</span><svg viewBox="0 0 300 150" role="img" aria-label="A generic sentence: 19 of 20 unseen members and 14 of 20 messages from other clusters state it"><text class="d-s" x="20" y="16">unseen members</text><text class="d-s" x="170" y="16">other clusters</text><circle class="acc" cx="32" cy="40" r="8"/><circle class="acc" cx="56" cy="40" r="8"/><circle class="acc" cx="80" cy="40" r="8"/><circle class="acc" cx="104" cy="40" r="8"/><circle class="acc" cx="128" cy="40" r="8"/><circle class="acc" cx="32" cy="64" r="8"/><circle class="acc" cx="56" cy="64" r="8"/><circle class="acc" cx="80" cy="64" r="8"/><circle class="rej" cx="104" cy="64" r="8"/><circle class="acc" cx="128" cy="64" r="8"/><circle class="acc" cx="32" cy="88" r="8"/><circle class="acc" cx="56" cy="88" r="8"/><circle class="acc" cx="80" cy="88" r="8"/><circle class="acc" cx="104" cy="88" r="8"/><circle class="acc" cx="128" cy="88" r="8"/><circle class="acc" cx="32" cy="112" r="8"/><circle class="acc" cx="56" cy="112" r="8"/><circle class="acc" cx="80" cy="112" r="8"/><circle class="acc" cx="104" cy="112" r="8"/><circle class="acc" cx="128" cy="112" r="8"/><rect class="acc" x="175" y="33" width="14" height="14"/><rect class="acc" x="199" y="33" width="14" height="14"/><rect class="acc" x="223" y="33" width="14" height="14"/><rect class="acc" x="247" y="33" width="14" height="14"/><rect class="acc" x="271" y="33" width="14" height="14"/><rect class="rej" x="175" y="57" width="14" height="14"/><rect class="acc" x="199" y="57" width="14" height="14"/><rect class="rej" x="223" y="57" width="14" height="14"/><rect class="acc" x="247" y="57" width="14" height="14"/><rect class="rej" x="271" y="57" width="14" height="14"/><rect class="acc" x="175" y="81" width="14" height="14"/><rect class="rej" x="199" y="81" width="14" height="14"/><rect class="acc" x="223" y="81" width="14" height="14"/><rect class="acc" x="247" y="81" width="14" height="14"/><rect class="rej" x="271" y="81" width="14" height="14"/><rect class="acc" x="175" y="105" width="14" height="14"/><rect class="acc" x="199" y="105" width="14" height="14"/><rect class="acc" x="223" y="105" width="14" height="14"/><rect class="rej" x="247" y="105" width="14" height="14"/><rect class="acc" x="271" y="105" width="14" height="14"/><text class="d-l" x="20" y="142">19 of 20 state it</text><text class="d-l" x="170" y="142">14 of 20 state it</text></svg>
+      <div class="nums"><span>coverage <b>0.95</b></span><span>specificity <b>0.30</b></span><span>fails</span></div></div>
+    <div class="card"><h4>Too narrow</h4><span>"The Court banned the bloc by five votes to two"</span><svg viewBox="0 0 300 150" role="img" aria-label="A sentence that is too narrow: 6 of 20 unseen members and no message from other clusters state it"><text class="d-s" x="20" y="16">unseen members</text><text class="d-s" x="170" y="16">other clusters</text><circle class="acc" cx="32" cy="40" r="8"/><circle class="rej" cx="56" cy="40" r="8"/><circle class="rej" cx="80" cy="40" r="8"/><circle class="rej" cx="104" cy="40" r="8"/><circle class="rej" cx="128" cy="40" r="8"/><circle class="rej" cx="32" cy="64" r="8"/><circle class="rej" cx="56" cy="64" r="8"/><circle class="rej" cx="80" cy="64" r="8"/><circle class="acc" cx="104" cy="64" r="8"/><circle class="rej" cx="128" cy="64" r="8"/><circle class="rej" cx="32" cy="88" r="8"/><circle class="acc" cx="56" cy="88" r="8"/><circle class="rej" cx="80" cy="88" r="8"/><circle class="acc" cx="104" cy="88" r="8"/><circle class="rej" cx="128" cy="88" r="8"/><circle class="rej" cx="32" cy="112" r="8"/><circle class="acc" cx="56" cy="112" r="8"/><circle class="rej" cx="80" cy="112" r="8"/><circle class="rej" cx="104" cy="112" r="8"/><circle class="acc" cx="128" cy="112" r="8"/><rect class="rej" x="175" y="33" width="14" height="14"/><rect class="rej" x="199" y="33" width="14" height="14"/><rect class="rej" x="223" y="33" width="14" height="14"/><rect class="rej" x="247" y="33" width="14" height="14"/><rect class="rej" x="271" y="33" width="14" height="14"/><rect class="rej" x="175" y="57" width="14" height="14"/><rect class="rej" x="199" y="57" width="14" height="14"/><rect class="rej" x="223" y="57" width="14" height="14"/><rect class="rej" x="247" y="57" width="14" height="14"/><rect class="rej" x="271" y="57" width="14" height="14"/><rect class="rej" x="175" y="81" width="14" height="14"/><rect class="rej" x="199" y="81" width="14" height="14"/><rect class="rej" x="223" y="81" width="14" height="14"/><rect class="rej" x="247" y="81" width="14" height="14"/><rect class="rej" x="271" y="81" width="14" height="14"/><rect class="rej" x="175" y="105" width="14" height="14"/><rect class="rej" x="199" y="105" width="14" height="14"/><rect class="rej" x="223" y="105" width="14" height="14"/><rect class="rej" x="247" y="105" width="14" height="14"/><rect class="rej" x="271" y="105" width="14" height="14"/><text class="d-l" x="20" y="142">6 of 20 state it</text><text class="d-l" x="170" y="142">0 of 20 state it</text></svg>
+      <div class="nums"><span>coverage <b>0.30</b></span><span>specificity <b>1.00</b></span><span>fails</span></div></div>
+    <div class="card pick"><h4>Fits</h4><span>"The Court sided with the government to ban the opposition bloc from the election"</span><svg viewBox="0 0 300 150" role="img" aria-label="A fitting sentence: 18 of 20 unseen members and 2 of 20 messages from other clusters state it"><text class="d-s" x="20" y="16">unseen members</text><text class="d-s" x="170" y="16">other clusters</text><circle class="acc" cx="32" cy="40" r="8"/><circle class="acc" cx="56" cy="40" r="8"/><circle class="acc" cx="80" cy="40" r="8"/><circle class="acc" cx="104" cy="40" r="8"/><circle class="acc" cx="128" cy="40" r="8"/><circle class="acc" cx="32" cy="64" r="8"/><circle class="acc" cx="56" cy="64" r="8"/><circle class="acc" cx="80" cy="64" r="8"/><circle class="acc" cx="104" cy="64" r="8"/><circle class="acc" cx="128" cy="64" r="8"/><circle class="acc" cx="32" cy="88" r="8"/><circle class="acc" cx="56" cy="88" r="8"/><circle class="acc" cx="80" cy="88" r="8"/><circle class="acc" cx="104" cy="88" r="8"/><circle class="rej" cx="128" cy="88" r="8"/><circle class="acc" cx="32" cy="112" r="8"/><circle class="acc" cx="56" cy="112" r="8"/><circle class="acc" cx="80" cy="112" r="8"/><circle class="acc" cx="104" cy="112" r="8"/><circle class="rej" cx="128" cy="112" r="8"/><rect class="rej" x="175" y="33" width="14" height="14"/><rect class="rej" x="199" y="33" width="14" height="14"/><rect class="rej" x="223" y="33" width="14" height="14"/><rect class="rej" x="247" y="33" width="14" height="14"/><rect class="rej" x="271" y="33" width="14" height="14"/><rect class="rej" x="175" y="57" width="14" height="14"/><rect class="rej" x="199" y="57" width="14" height="14"/><rect class="rej" x="223" y="57" width="14" height="14"/><rect class="rej" x="247" y="57" width="14" height="14"/><rect class="rej" x="271" y="57" width="14" height="14"/><rect class="rej" x="175" y="81" width="14" height="14"/><rect class="rej" x="199" y="81" width="14" height="14"/><rect class="acc" x="223" y="81" width="14" height="14"/><rect class="rej" x="247" y="81" width="14" height="14"/><rect class="rej" x="271" y="81" width="14" height="14"/><rect class="acc" x="175" y="105" width="14" height="14"/><rect class="rej" x="199" y="105" width="14" height="14"/><rect class="rej" x="223" y="105" width="14" height="14"/><rect class="rej" x="247" y="105" width="14" height="14"/><rect class="rej" x="271" y="105" width="14" height="14"/><text class="d-l" x="20" y="142">18 of 20 state it</text><text class="d-l" x="170" y="142">2 of 20 state it</text></svg>
+      <div class="nums"><span>coverage <b>0.90</b></span><span>specificity <b>0.90</b></span><span>passes</span></div></div>
+  </div>
+  <div class="legend">
+    <span><svg viewBox="0 0 14 14"><circle class="acc" cx="7" cy="7" r="5.5"/></svg> the reader says the message states the sentence</span>
+    <span><svg viewBox="0 0 14 14"><circle class="rej" cx="7" cy="7" r="5"/></svg> the reader says it does not</span>
+    <span>circles are members, squares are messages from other clusters; invented counts</span>
+  </div>
+  <p>The 9 Dec version revised on coverage alone, so every revision pushed the sentence broader, toward the first card. It also reused one sample: with a cluster that is 60% one claim and 40% another, three tries on 20 messages pass a 0.7 threshold more than half the time by luck. What changed:</p>
+  <ul>
+    <li><strong>Both numbers must pass,</strong> and the best candidate by both is kept.</li>
+    <li><strong>The reviser is told what went wrong:</strong> it receives the members the reader rejected and the outside messages it accepted.</li>
+    <li><strong>The stored coverage comes from the confirm set,</strong> which no naming or revising call has seen, and it is measured once. The threshold is compared with the lower end of its interval.</li>
+    <li><strong>Samples grow with the cluster.</strong> A cluster of 50,000 messages is not judged on 20.</li>
+  </ul>
+
+  <h3>When the confirmation fails</h3>
+  <p>The agent looks for a second claim before it gives up (F29). The namer names the rejected members once, and the reader tests that sentence on them.</p>
+  <div class="cards">
+    <div class="card"><h4><code>two_claims</code></h4><span>The second sentence covers most of the rejected members. The cluster carries both sentences and goes to review. The same happens when a set share of members dispute the sentence: a claim and its rebuttal often sit in one cluster.</span></div>
+    <div class="card"><h4><code>low_coverage</code></h4><span>No second sentence fits. The cluster goes to review with the best sentence found and its coverage.</span></div>
+  </div>
+
+  <h3>Background for the names a cluster turns on <span class="chip p1">P1</span> <span class="chip d13">13 Dec</span></h3>
+  <p>You asked whether the agent should have tools such as the internet or a wiki, to understand context. It should have the context, and code should fetch it (F31).</p>
+  <div class="cards">
+    <div class="card pick"><h4>A fixed reference source, looked up by code <span class="chip tentative">proposed</span></h4>
+      <ul><li>Before naming, code looks up the people, places, organisations and events a cluster turns on</li><li>Wikipedia and Wikidata in Ukrainian, Russian and English to start</li><li>Terms come from the cluster's keywords and from one structured call that lists the names in the reading set; code keeps a term only if it occurs in a message</li><li>A short dated note goes to the naming, placement and summary calls</li></ul></div>
+    <div class="card"><h4>Open web search <span class="chip p2">experiment</span></h4>
+      <ul><li>It covers last week's events, which a reference source may not</li><li>Search results are untrusted text, and for this corpus part of them comes from the outlets that spread the claims</li><li>A search can find a public benchmark's labels</li><li>A page changes between two runs</li></ul></div>
+  </div>
+  <ul>
+    <li><strong>The note explains and is never evidence.</strong> A claim in the summary still needs a quote from a message. Otherwise the agent starts reporting what the reference says and not what the messages say.</li>
+    <li><strong>No model that reads messages is handed a search tool.</strong> The posts are written to persuade, and some will be written to steer whoever reads them. A lookup that code makes from a checked term cannot be steered that way.</li>
+    <li><strong>Whether it helps is measured:</strong> the agent with and without the note, on the same clusters (<a href="#gates">section 10</a>). Lookups are cached with their date and switched off on public benchmarks.</li>
+  </ul>
+
+  <h3>After all clusters</h3>
+  <div class="strip">
+    <span class="head">Merge and topic summaries</span>
+    <span class="step">Propose pairs with similar sentences and centres</span><span class="arrow">→</span>
+    <span class="step dec">Read each sentence against the other cluster's members</span><span class="arrow">→</span>
+    <span class="step">Merge groups where every pair passes</span><span class="arrow">→</span>
+    <span class="step dec">Confirm again</span><span class="arrow">→</span>
+    <span class="step dec">Select quotes again</span><span class="arrow">→</span>
+    <span class="step llm">Summarise each topic</span>
+  </div>
+  <ul>
+    <li><strong>Two clusters merge only if each one's sentence holds on the other's members.</strong> A chain where A matches B and B matches C does not join A and C.</li>
+    <li><strong>A matching pair placed in two subtopics is not merged.</strong> Both go to review as <code>placement_conflict</code>, because one of the placements is probably wrong.</li>
+    <li><strong>The merge stage has its own budget,</strong> and its result does not depend on the order clusters finished in.</li>
+  </ul>
+  <h3>Rules that hold for every step</h3>
+  <ul>
+    <li><strong>Each cluster has a budget:</strong> a cap on model calls, money, seconds and revisions. Over budget, it goes to review as <code>budget</code> with what is verified so far.</li>
+    <li><strong>Message text is data.</strong> A call that reads messages has no tools and returns a fixed structure. Code picks every message a call reads, from ids, vectors and closed-set verdicts, and never from text a model wrote.</li>
+    <li><strong>System 1 answers one item at a time; verdicts passed to System 2 are asked 10 to 20 messages per call.</strong> Code checks that every id comes back exactly once and asks again for any that is missing.</li>
+    <li><strong>No output says who spreads a claim.</strong> The subject of a claim may be named; its source may not (F30).</li>
+  </ul>
+
+  <!-- 5 -->
+  <h2 id="reading"><span class="n">5</span>Reading the whole cluster <span class="chip rev">revised</span> <span class="chip d13">13 Dec</span></h2>
+  <p>The old pipeline reads 30 messages per cluster: the MMR step picks them for diversity among the 50 nearest the centre. Nothing else is read, and nothing is kept back to check the sentence against. The agent keeps that pick and adds four sets around it. Each set has one job.</p>
+  <figure>
+    <div class="figure"><svg viewBox="0 0 760 330" role="img" aria-label="A cluster of messages drawn as points, beside a neighbouring cluster. Inside the cluster three sets of members are marked: a reading set picked for diversity near the centre with a few random members beyond it, and a revise set and a confirm set drawn at random from the whole cluster. Outside it two sets are marked: the nearest non-members, and members of the neighbouring cluster farther away."><circle class="n0" cx="28" cy="121" r="3"/><circle class="n0" cx="476" cy="131" r="3"/><circle class="n0" cx="484" cy="188" r="3"/><circle class="n0" cx="65" cy="283" r="3"/><circle class="n0" cx="389" cy="28" r="3"/><circle class="n0" cx="96" cy="34" r="3"/><circle class="n0" cx="497" cy="140" r="3"/><circle class="n0" cx="33" cy="79" r="3"/><circle class="n0" cx="501" cy="134" r="3"/><circle class="n0" cx="504" cy="141" r="3"/><circle class="n0" cx="510" cy="155" r="3"/><circle class="n0" cx="510" cy="189" r="3"/><circle class="n0" cx="507" cy="221" r="3"/><circle class="n0" cx="516" cy="176" r="3"/><circle class="n0" cx="508" cy="225" r="3"/><circle class="n0" cx="522" cy="146" r="3"/><circle class="n0" cx="522" cy="139" r="3"/><circle class="n0" cx="453" cy="28" r="3"/><circle class="n0" cx="520" cy="233" r="3"/><circle class="n0" cx="530" cy="206" r="3"/><circle class="n0" cx="537" cy="151" r="3"/><circle class="n0" cx="533" cy="121" r="3"/><circle class="n0" cx="540" cy="145" r="3"/><circle class="n0" cx="542" cy="190" r="3"/><circle class="n0" cx="511" cy="272" r="3"/><circle class="n0" cx="542" cy="138" r="3"/><circle class="n0" cx="525" cy="254" r="3"/><circle class="n0" cx="547" cy="166" r="3"/><circle class="n0" cx="548" cy="174" r="3"/><circle class="n0" cx="527" cy="258" r="3"/><circle class="n0" cx="552" cy="134" r="3"/><circle class="n0" cx="554" cy="138" r="3"/><circle class="n0" cx="558" cy="193" r="3"/><circle class="n0" cx="556" cy="129" r="3"/><circle class="n0" cx="564" cy="166" r="3"/><circle class="n0" cx="543" cy="84" r="3"/><circle class="n0" cx="566" cy="199" r="3"/><circle class="n0" cx="566" cy="145" r="3"/><circle class="n0" cx="556" cy="236" r="3"/><circle class="n0" cx="566" cy="137" r="3"/><circle class="n0" cx="569" cy="141" r="3"/><circle class="n0" cx="570" cy="197" r="3"/><circle class="n0" cx="568" cy="129" r="3"/><circle class="n0" cx="571" cy="134" r="3"/><circle class="n0" cx="570" cy="225" r="3"/><circle class="n0" cx="573" cy="124" r="3"/><circle class="n0" cx="579" cy="132" r="3"/><circle class="n0" cx="586" cy="180" r="3"/><circle class="n0" cx="589" cy="169" r="3"/><circle class="n0" cx="540" cy="43" r="3"/><circle class="n0" cx="579" cy="112" r="3"/><circle class="n0" cx="584" cy="110" r="3"/><circle class="n0" cx="584" cy="104" r="3"/><circle class="n0" cx="600" cy="142" r="3"/><circle class="n0" cx="601" cy="141" r="3"/><circle class="n0" cx="604" cy="186" r="3"/><circle class="n0" cx="579" cy="276" r="3"/><circle class="n0" cx="586" cy="79" r="3"/><circle class="n0" cx="607" cy="134" r="3"/><circle class="n0" cx="601" cy="86" r="3"/><circle class="n0" cx="619" cy="139" r="3"/><circle class="n0" cx="589" cy="58" r="3"/><circle class="n0" cx="644" cy="128" r="3"/><circle class="n0" cx="625" cy="293" r="3"/><circle class="n0" cx="663" cy="242" r="3"/><circle class="n0" cx="666" cy="263" r="3"/><circle class="n0" cx="687" cy="50" r="3"/><circle class="n0" cx="728" cy="243" r="3"/><circle class="n0" cx="717" cy="55" r="3"/><circle class="m0" cx="213" cy="176" r="3.2"/><circle class="m0" cx="204" cy="183" r="3.2"/><circle class="m0" cx="203" cy="181" r="3.2"/><circle class="m0" cx="213" cy="149" r="3.2"/><circle class="m0" cx="292" cy="193" r="3.2"/><circle class="m0" cx="258" cy="133" r="3.2"/><circle class="m0" cx="242" cy="212" r="3.2"/><circle class="m0" cx="276" cy="210" r="3.2"/><circle class="m0" cx="208" cy="141" r="3.2"/><circle class="m0" cx="284" cy="136" r="3.2"/><circle class="m0" cx="242" cy="129" r="3.2"/><circle class="m0" cx="265" cy="215" r="3.2"/><circle class="m0" cx="256" cy="128" r="3.2"/><circle class="m0" cx="264" cy="216" r="3.2"/><circle class="m0" cx="297" cy="203" r="3.2"/><circle class="m0" cx="270" cy="216" r="3.2"/><circle class="m0" cx="205" cy="137" r="3.2"/><circle class="m0" cx="189" cy="155" r="3.2"/><circle class="m0" cx="315" cy="167" r="3.2"/><circle class="m0" cx="313" cy="155" r="3.2"/><circle class="m0" cx="196" cy="226" r="3.2"/><circle class="m0" cx="239" cy="78" r="3.2"/><circle class="m0" cx="310" cy="132" r="3.2"/><circle class="m0" cx="143" cy="203" r="3.2"/><circle class="m0" cx="221" cy="118" r="3.2"/><circle class="m0" cx="190" cy="118" r="3.2"/><circle class="m0" cx="326" cy="199" r="3.2"/><circle class="m0" cx="177" cy="115" r="3.2"/><circle class="m0" cx="148" cy="107" r="3.2"/><circle class="m0" cx="230" cy="117" r="3.2"/><circle class="m0" cx="162" cy="172" r="3.2"/><circle class="m0" cx="323" cy="136" r="3.2"/><circle class="m0" cx="201" cy="136" r="3.2"/><circle class="m0" cx="335" cy="180" r="3.2"/><circle class="m0" cx="309" cy="218" r="3.2"/><circle class="m0" cx="143" cy="132" r="3.2"/><circle class="m0" cx="226" cy="122" r="3.2"/><circle class="m0" cx="285" cy="238" r="3.2"/><circle class="m0" cx="279" cy="220" r="3.2"/><circle class="m0" cx="349" cy="155" r="3.2"/><circle class="m0" cx="310" cy="149" r="3.2"/><circle class="m0" cx="179" cy="142" r="3.2"/><circle class="m0" cx="174" cy="123" r="3.2"/><circle class="m0" cx="209" cy="230" r="3.2"/><circle class="m0" cx="254" cy="232" r="3.2"/><circle class="m0" cx="245" cy="254" r="3.2"/><circle class="m0" cx="316" cy="181" r="3.2"/><circle class="m0" cx="318" cy="175" r="3.2"/><circle class="m0" cx="307" cy="146" r="3.2"/><circle class="m0" cx="373" cy="168" r="3.2"/><circle class="m0" cx="296" cy="80" r="3.2"/><circle class="m0" cx="231" cy="92" r="3.2"/><circle class="m0" cx="349" cy="120" r="3.2"/><circle class="m0" cx="170" cy="169" r="3.2"/><circle class="m0" cx="168" cy="243" r="3.2"/><circle class="m0" cx="343" cy="128" r="3.2"/><circle class="m0" cx="301" cy="129" r="3.2"/><circle class="m0" cx="167" cy="220" r="3.2"/><circle class="m0" cx="204" cy="249" r="3.2"/><circle class="m0" cx="211" cy="245" r="3.2"/><circle class="m0" cx="141" cy="141" r="3.2"/><circle class="m0" cx="143" cy="203" r="3.2"/><circle class="m0" cx="381" cy="183" r="3.2"/><circle class="m0" cx="132" cy="205" r="3.2"/><circle class="m0" cx="330" cy="183" r="3.2"/><circle class="m0" cx="165" cy="164" r="3.2"/><circle class="m0" cx="157" cy="103" r="3.2"/><circle class="m0" cx="342" cy="215" r="3.2"/><circle class="m0" cx="153" cy="180" r="3.2"/><circle class="m0" cx="208" cy="258" r="3.2"/><rect class="nx" x="386.5" y="136.5" width="9" height="9"/><rect class="nx" x="379.6" y="225.7" width="9" height="9"/><rect class="nx" x="148.4" y="75.0" width="9" height="9"/><rect class="nx" x="156.0" y="64.4" width="9" height="9"/><rect class="nx" x="412.7" y="159.5" width="9" height="9"/><rect class="nx" x="151.6" y="38.7" width="9" height="9"/><rect class="nx" x="447.2" y="156.7" width="9" height="9"/><rect class="nx" x="467.8" y="130.8" width="9" height="9"/><rect class="nx" x="468.7" y="129.5" width="9" height="9"/><rect class="nx" x="473.3" y="139.5" width="9" height="9"/><rect class="nx" x="475.4" y="189.2" width="9" height="9"/><rect class="nx" x="425.0" y="59.4" width="9" height="9"/><polygon class="fx" points="558.9,168.7 564.3,178.5 553.5,178.5"/><polygon class="fx" points="513.6,110.9 519.0,120.7 508.2,120.7"/><polygon class="fx" points="580.8,171.9 586.2,181.7 575.4,181.7"/><polygon class="fx" points="513.2,110.6 518.6,120.4 507.8,120.4"/><polygon class="fx" points="501.7,137.1 507.1,146.9 496.3,146.9"/><polygon class="fx" points="549.7,136.8 555.1,146.6 544.3,146.6"/><polygon class="fx" points="508.6,199.0 514.0,208.8 503.2,208.8"/><polygon class="fx" points="531.7,177.1 537.1,186.9 526.3,186.9"/><polygon class="fx" points="552.7,202.2 558.1,212.0 547.3,212.0"/><polygon class="fx" points="570.3,212.2 575.7,222.0 564.9,222.0"/><polygon class="fx" points="596.3,130.4 601.7,140.2 590.9,140.2"/><polygon class="fx" points="668.2,132.3 673.6,142.1 662.8,142.1"/><circle class="s1" cx="250" cy="179" r="4.6"/><circle class="s1" cx="244" cy="160" r="4.6"/><circle class="s1" cx="271" cy="162" r="4.6"/><circle class="s1" cx="237" cy="175" r="4.6"/><circle class="s1" cx="264" cy="177" r="4.6"/><circle class="s1" cx="256" cy="178" r="4.6"/><circle class="s1" cx="221" cy="162" r="4.6"/><circle class="s1" cx="244" cy="188" r="4.6"/><circle class="s1" cx="289" cy="185" r="4.6"/><circle class="s1" cx="229" cy="169" r="4.6"/><circle class="s1" cx="204" cy="207" r="4.6"/><circle class="s1" cx="258" cy="138" r="4.6"/><circle class="s1" cx="225" cy="182" r="4.6"/><circle class="s1" cx="260" cy="181" r="4.6"/><circle class="s1" cx="230" cy="177" r="4.6"/><circle class="s1" cx="261" cy="206" r="4.6"/><circle class="s1" cx="282" cy="175" r="4.6"/><circle class="s1" cx="234" cy="145" r="4.6"/><circle class="s1" cx="207" cy="176" r="4.6"/><circle class="s1" cx="262" cy="183" r="4.6"/><circle class="s1" cx="250" cy="201" r="4.6"/><circle class="s1" cx="261" cy="146" r="4.6"/><circle class="s1" cx="242" cy="145" r="4.6"/><circle class="s1" cx="293" cy="142" r="4.6"/><circle class="s1" cx="310" cy="167" r="4.6"/><circle class="s1" cx="205" cy="153" r="4.6"/><circle class="s1" cx="297" cy="176" r="4.6"/><circle class="s1" cx="271" cy="144" r="4.6"/><circle class="s1" cx="283" cy="194" r="4.6"/><circle class="s1" cx="226" cy="148" r="4.6"/><circle class="s1" cx="257" cy="241" r="4.6"/><circle class="s1" cx="317" cy="197" r="4.6"/><circle class="s1" cx="242" cy="104" r="4.6"/><circle class="s1" cx="296" cy="211" r="4.6"/><circle class="s1" cx="194" cy="212" r="4.6"/><circle class="s1" cx="317" cy="159" r="4.6"/><circle class="s1" cx="243" cy="114" r="4.6"/><circle class="s1" cx="337" cy="164" r="4.6"/><circle class="s3" cx="301" cy="114" r="4.6"/><circle class="s3" cx="244" cy="198" r="4.6"/><circle class="s3" cx="177" cy="189" r="4.6"/><circle class="s3" cx="325" cy="202" r="4.6"/><circle class="s3" cx="317" cy="203" r="4.6"/><circle class="s3" cx="285" cy="157" r="4.6"/><circle class="s3" cx="262" cy="163" r="4.6"/><circle class="s3" cx="233" cy="201" r="4.6"/><circle class="s3" cx="356" cy="158" r="4.6"/><circle class="s3" cx="264" cy="195" r="4.6"/><circle class="s3" cx="336" cy="209" r="4.6"/><circle class="s3" cx="222" cy="235" r="4.6"/><circle class="s3" cx="291" cy="172" r="4.6"/><circle class="s3" cx="228" cy="123" r="4.6"/><circle class="s3" cx="209" cy="151" r="4.6"/><circle class="s3" cx="203" cy="122" r="4.6"/><circle class="s2" cx="302" cy="122" r="4.6"/><circle class="s2" cx="311" cy="99" r="4.6"/><circle class="s2" cx="362" cy="150" r="4.6"/><circle class="s2" cx="296" cy="193" r="4.6"/><circle class="s2" cx="158" cy="211" r="4.6"/><circle class="s2" cx="261" cy="205" r="4.6"/><circle class="s2" cx="243" cy="188" r="4.6"/><circle class="s2" cx="293" cy="235" r="4.6"/><circle class="s2" cx="266" cy="202" r="4.6"/><circle class="s2" cx="286" cy="78" r="4.6"/><circle class="s2" cx="338" cy="143" r="4.6"/><circle class="s2" cx="267" cy="181" r="4.6"/><circle class="s2" cx="261" cy="198" r="4.6"/><circle class="s2" cx="190" cy="125" r="4.6"/><circle class="s2" cx="295" cy="207" r="4.6"/><circle class="s2" cx="328" cy="118" r="4.6"/><text class="d-s" x="250" y="322" text-anchor="middle">this cluster</text><text class="d-s" x="548" y="322" text-anchor="middle">a neighbouring cluster</text></svg></div>
+    <div class="legend">
+      <span><svg viewBox="0 0 14 14"><circle class="s1" cx="7" cy="7" r="5"/></svg> reading set</span>
+      <span><svg viewBox="0 0 14 14"><circle class="s3" cx="7" cy="7" r="5"/></svg> revise set</span>
+      <span><svg viewBox="0 0 14 14"><circle class="s2" cx="7" cy="7" r="5"/></svg> confirm set</span>
+      <span><svg viewBox="0 0 14 14"><rect class="nx" x="2.5" y="2.5" width="9" height="9"/></svg> near set</span>
+      <span><svg viewBox="0 0 14 14"><polygon class="fx" points="7,1.8 12.4,11.6 1.6,11.6"/></svg> far set</span>
+      <span><svg viewBox="0 0 14 14"><circle class="m0" cx="7" cy="7" r="4"/></svg> other members</span>
+      <span><svg viewBox="0 0 14 14"><circle class="n0" cx="7" cy="7" r="4"/></svg> other messages</span>
+    </div>
+    <figcaption>A schematic, not real data. Each point is a message placed by meaning. Circles are members of the cluster; squares and triangles are not. The reading set is the MMR pick near the centre plus a few random members beyond it; the revise and confirm sets are spread over the whole cluster.</figcaption>
+  </figure>
+  <div class="wide">
+    <table>
+      <thead><tr><th>Set</th><th>Drawn from</th><th>Used by</th><th>What it shows</th></tr></thead>
+      <tbody>
+        <tr><td><b>Reading set</b></td><td>The old pipeline's pick: 30 messages chosen for diversity among the 50 nearest the centre. Plus a random draw of members beyond those 50</td><td>Name</td><td>What the cluster says, at the centre and beyond it</td></tr>
+        <tr><td><b>Revise set</b></td><td>Random members, held back before the pick</td><td>Test</td><td>Whether the sentence holds beyond what the namer read</td></tr>
+        <tr><td><b>Confirm set</b></td><td>Random members, held back before the pick; no naming or revising call sees them</td><td>Confirm</td><td>The coverage that is stored</td></tr>
+        <tr><td><b>Far set</b></td><td>Members of other clusters within a fixed band of similarity</td><td>Test</td><td>Whether the sentence is specific</td></tr>
+        <tr><td><b>Near set</b></td><td>The nearest non-members</td><td>Reach, merge candidates</td><td>How far the narrative runs outside the cluster</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="note">
+    <p><strong>How this differs from selecting by MMR.</strong> MMR answers one question: which few messages should a model read? The agent uses the same answer. What MMR cannot say is whether the sentence written from those 30 holds for the members it did not pick, or whether it would fit half of the neighbouring cluster too. The revise, confirm and far sets answer that.</p>
+  </div>
+  <ul>
+    <li><strong>Held back first, then picked.</strong> The revise and confirm sets are drawn at random from the whole cluster before the reading set is picked, so the stored coverage describes the cluster and not its centre.</li>
+    <li><strong>Reposts stay together.</strong> Near-identical texts are grouped first, and a group goes to one set whole. Otherwise a repost in the confirm set re-tests a text the namer already read.</li>
+    <li><strong>The nearest non-members are not a test of the sentence.</strong> Clusters are often fragments of one narrative, so a neighbour that states the sentence is reach, or a cluster to merge with, and not an error.</li>
+    <li><strong>Small clusters are common.</strong> In the stored run on this machine the median cluster has 24 messages, so a pick of 30 would be the whole cluster. There about half is read and half held back. A cluster too small for three sets gets a reading set and one test set, with no revision; below a minimum number of distinct texts it is <code>too_small</code>.</li>
+    <li><strong>"Nearest" means nearest in the run's original embeddings,</strong> not in the reduced space the clusters were formed in.</li>
+  </ul>
+  <p class="meta">Search starts as an exact scan over the run's embeddings in the agent's own process. At 1.8 million vectors that should stay under a second, and a vector index can take its place later. Search by a text query is deferred: no step needs it, and it would put an embedding model in the service.</p>
+
+  <!-- 6 -->
+  <h2 id="deciding"><span class="n">6</span>Two kinds of model <span class="chip decided">decided</span> <span class="chip d13">13 Dec</span></h2>
+  <p>Writing and deciding are separate, and an LLM is not used for everything. Every closed question goes through one component. System 1, a decision model, answers first. System 2, an LLM, writes all the text and takes the questions System 1 is unsure of.</p>
+  <div class="note">
+    <p><strong>Corrected on 13 Dec.</strong> The 12 Dec version read "System 1" as a classifier on the run's embeddings and, on the reviewer's advice, let it only rank. You meant a decision model, as in the <a href="https://huggingface.co/blog/decision">Hugging Face post</a>. The reviewer's objection was that a model built on the embeddings that formed a cluster cannot separate a member from its nearest non-member. A decision model reads both texts, so the objection does not carry over, and "System 1 ranks, System 2 decides" is withdrawn.</p>
+  </div>
+  <figure>
+    <div class="figure">
+      <svg class="w1000" viewBox="0 0 1000 250" role="img" aria-label="A closed question goes to System 1, a decision model, which scores the allowed answers. If its confidence clears a cutoff, its answer is returned. If not, the question goes to System 2, an LLM, which reads the text and either answers or says it is unsure. An unsure answer makes the component abstain and the item needs review.">
+        <defs><marker id="arD" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="d-head" d="M0,0 L10,5 L0,10 z"/></marker></defs>
+        <rect class="d-box" x="14" y="30" width="150" height="80" rx="6"/>
+        <text class="d-t" x="26" y="57">A closed question</text>
+        <text class="d-s" x="26" y="77">the text, the question,</text><text class="d-s" x="26" y="93">the allowed answers</text>
+        <rect class="b-dec" x="204" y="30" width="190" height="80" rx="6"/>
+        <text class="d-t" x="218" y="57">System 1</text>
+        <text class="d-s" x="218" y="77">a decision model: scores</text><text class="d-s" x="218" y="93">the answers, writes no text</text>
+        <rect class="b-code" x="434" y="30" width="170" height="80" rx="6"/>
+        <text class="d-t" x="448" y="57">Confident?</text>
+        <text class="d-s" x="448" y="77">a cutoff per kind of</text><text class="d-s" x="448" y="93">decision and language</text>
+        <rect class="b-llm" x="424" y="160" width="200" height="80" rx="6"/>
+        <text class="d-t" x="438" y="187">System 2</text>
+        <text class="d-s" x="438" y="207">an LLM: reads the text,</text><text class="d-s" x="438" y="223">answers or says unsure</text>
+        <rect class="b-end" x="830" y="40" width="156" height="60" rx="6"/>
+        <text class="d-t" x="844" y="66">Answer</text>
+        <text class="d-s" x="844" y="84">with who gave it</text>
+        <rect class="d-box" x="830" y="180" width="156" height="60" rx="6"/>
+        <text class="d-t" x="844" y="206">Abstain</text>
+        <text class="d-mono" x="844" y="224">needs_review</text>
+        <line class="d-ar" x1="164" y1="70" x2="202" y2="70" marker-end="url(#arD)"/>
+        <line class="d-ar" x1="394" y1="70" x2="432" y2="70" marker-end="url(#arD)"/>
+        <line class="d-ar" x1="604" y1="60" x2="828" y2="60" marker-end="url(#arD)"/>
+        <text class="d-l" x="614" y="52">yes: System 1's answer stands</text>
+        <line class="d-ar" x1="519" y1="110" x2="519" y2="158" marker-end="url(#arD)"/>
+        <text class="d-l" x="529" y="139">no</text>
+        <path class="d-ar" d="M624,185 H760 V85 H828" marker-end="url(#arD)"/>
+        <text class="d-l" x="634" y="177">an answer</text>
+        <line class="d-ar" x1="624" y1="215" x2="828" y2="215" marker-end="url(#arD)"/>
+        <text class="d-l" x="634" y="232">unsure</text>
+      </svg>
+    </div>
+    <figcaption>One rule for every closed question. System 1's answer stands when its confidence clears a cutoff that was set on items people labelled. Otherwise the LLM reads the same item. Drops are the exception: System 2 confirms every one.</figcaption>
+  </figure>
+  <div class="cards">
+    <div class="card"><h4>System 1: a decision model <span class="chip p0">P0</span></h4>
+      <ul><li>Takes a text, a question and the allowed answers; returns a probability for each answer</li><li>One forward pass and no generated text, so milliseconds per question on a GPU and no paid call</li><li>Served beside the agent at <code>/v1/systemone</code>, by llama.cpp or <code>transformers serve</code></li><li>It cannot call a tool or write anything, so the worst a planted message can do is flip its own verdict</li></ul></div>
+    <div class="card"><h4>System 2: an LLM <span class="chip p0">P0</span></h4>
+      <ul><li>Writes everything that is text: the sentence, its revisions, summaries, glosses</li><li>Takes the questions System 1 is unsure of, 10 to 20 messages per call</li><li>May answer <code>unsure</code>, which sends the cluster to review</li><li>Confirms every drop</li></ul></div>
+  </div>
+  <h3>What System 1 is asked</h3>
+  <div class="wide">
+    <table>
+      <thead><tr><th>Question</th><th>What it reads</th><th>Allowed answers</th><th>How often</th><th>Who answers last</th></tr></thead>
+      <tbody>
+        <tr><td>Does this message state this narrative?</td><td>One message</td><td>states, disputes, unrelated</td><td>Dozens per cluster: every test, confirmation, reach and merge</td><td>System 1 above its cutoff; otherwise System 2</td></tr>
+        <tr><td>Does this sentence, read alone, state the narrative?</td><td>One sentence of a member</td><td>Yes or no, as a probability</td><td>Each sentence of the members that state it</td><td>System 1; code ranks the scores and takes the best from distinct texts</td></tr>
+        <tr><td>Where does the cluster go in the taxonomy?</td><td>The narrative sentence and a few member messages</td><td>The topics, then the leading topic's subtopics; <code>OTHER</code></td><td>Once per cluster</td><td>System 1 above its cutoff; otherwise System 2, which may say unsure. System 2 confirms every <code>OTHER</code></td></tr>
+        <tr><td>Is the cluster a noise category?</td><td>The same</td><td>The noise categories, none</td><td>Once per cluster</td><td>System 2 confirms every drop</td></tr>
+        <tr><td>Do two clusters state the same narrative?</td><td>Each cluster's sentence, on the other's members</td><td>As in the first row</td><td>Per candidate pair</td><td>As in the first row</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <ul>
+    <li><strong>Cutoffs are set per kind of decision and per language, on items people labelled.</strong> Confidence differs from model to model: in the published examples one vague input scored 0.25 on one model and 0.80 on another.</li>
+    <li><strong>A kind of decision stays with System 1 only where it passes.</strong> Its measured error must be within a set margin of the LLM's on the same items. Where it is not, the LLM answers that kind.</li>
+    <li><strong>The share of questions passed to System 2 is reported for every run.</strong></li>
+    <li><strong>The sentence question also answers your doubt about counting.</strong> No model counts sentences: code splits the message, and System 1 scores one sentence at a time. If an LLM ever selects instead, code prints a label such as <code>[m12.s3]</code> before each sentence and the model copies labels.</li>
+  </ul>
+  <h3>What an independent benchmark shows <span class="chip d13">13 Dec</span></h3>
+  <p>You pointed me to the <a href="https://artificialanalysis.ai/evaluations/artificial-analysis-decision-index">Artificial Analysis Decision Index</a>. It scores 31 decision models beside two LLMs on six evaluations. Its score is accuracy less a penalty for misplaced confidence, so it rewards calibration.</p>
+  <div class="wide">
+    <table>
+      <thead><tr><th>Model</th><th>Weights</th><th class="num">Index</th><th class="num">Document questions</th><th class="num">One of four</th><th class="num">Reworded</th><th class="num">Cost per 1M</th><th class="num">Time</th></tr></thead>
+      <tbody>
+        <tr><td><b>GLiDE v1.3</b></td><td>proprietary</td><td class="num">79.1</td><td class="num">92.2</td><td class="num">96.1</td><td class="num">92.9</td><td class="num">$142</td><td class="num">0.35 s</td></tr>
+        <tr><td><b>SubQ Snap 1.3</b></td><td>proprietary</td><td class="num">76.9</td><td class="num">91.8</td><td class="num">96.8</td><td class="num">92.2</td><td class="num">$137</td><td class="num">0.14 s</td></tr>
+        <tr><td><b>Bison 31B</b></td><td>open</td><td class="num">75.9</td><td class="num">93.5</td><td class="num">98.4</td><td class="num">89.2</td><td class="num">$345</td><td class="num">0.15 s</td></tr>
+        <tr><td><b>Mammoth 27B</b></td><td>open</td><td class="num">71.4</td><td class="num">88.8</td><td class="num">95.8</td><td class="num">88.2</td><td class="num">$264</td><td class="num">0.11 s</td></tr>
+        <tr><td><b>Decider v1.3</b></td><td>open</td><td class="num">70.4</td><td class="num">89.1</td><td class="num">94.6</td><td class="num">77.9</td><td class="num">$68</td><td class="num">0.29 s</td></tr>
+        <tr><td><b>Elephant 9B</b></td><td>open</td><td class="num">66.4</td><td class="num">87.4</td><td class="num">95.5</td><td class="num">84.9</td><td class="num">$92</td><td class="num">0.08 s</td></tr>
+        <tr><td><b>Jev 1.14</b></td><td>proprietary</td><td class="num">66.2</td><td class="num">91.1</td><td class="num">84.4</td><td class="num">74.5</td><td class="num">$156</td><td class="num">0.09 s</td></tr>
+        <tr><td><b>Decider Flash v1.3</b></td><td>open</td><td class="num">64.1</td><td class="num">84.1</td><td class="num">90.1</td><td class="num">80.4</td><td class="num">$34</td><td class="num">0.18 s</td></tr>
+        <tr><td><b>Haiku 5.5, maximum effort</b> (an LLM)</td><td>proprietary</td><td class="num">76.5</td><td class="num">90.6</td><td class="num">84.3</td><td class="num">68.5</td><td class="num">$6,218</td><td class="num">32 s</td></tr>
+        <tr><td><b>Haiku 5.5, low effort</b> (an LLM)</td><td>proprietary</td><td class="num">67.2</td><td class="num">80.8</td><td class="num">76.6</td><td class="num">63.7</td><td class="num">$861</td><td class="num">3.0 s</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="meta">Decision Index v2.1, read on 13 Dec 2026; 10 of its 35 rows. Document questions: yes/no, scale and choice questions about a given document (EvalSafe). One of four: choosing one of four replies (When2Call). Reworded: giving the same answer when a question is reworded or negated (AA-Symmetry). Cost is per million tasks at hosted prices; time is the median per task. "Open" is the page's "permissive" category; licences and sizes were not checked.</p>
+  <ul>
+    <li><strong>On closed questions about a given text, the leading decision models are at or above Haiku 5.5 at maximum effort,</strong> and Haiku is the LLM this agent starts on. At low effort it is below nearly all of them. That is the kind of question the loop asks most.</li>
+    <li><strong>They give the same answer to a reworded or negated question far more often</strong> than the LLMs do. A verdict of <code>states</code> against <code>disputes</code> depends on exactly that.</li>
+    <li><strong>LLMs lead on knowledge and reasoning.</strong> A question that needs outside knowledge is a reason to pass it to System 2, and the background note of F31 goes to System 1 as well.</li>
+    <li><strong>The cost gap is large:</strong> tens to hundreds of dollars per million tasks against $861 and $6,218 for Haiku, and under half a second against 3 and 32.</li>
+  </ul>
+  <div class="note ask">
+    <p><strong>What is still not known.</strong> <span class="chip open">open</span> The index says nothing about languages, and the examples it shows are in English. It has no task of the form "does this post state this claim". So the first step of the pilot compares readers on your own Ukrainian and Russian messages (<a href="#cost">section 11</a>), with the open models of this table as the candidates.</p>
+    <p>If none reads them well enough, two fallbacks remain: a small multilingual model outside the index (Julia-1, listed with "50+" languages, though its model card names none), or an ordinary multilingual LLM run through the same interface, which scores its answer tokens without generating.</p>
+  </div>
+
+  <!-- 7 -->
+  <h2 id="requirements"><span class="n">7</span>Requirements <span class="chip rev">revised</span></h2>
+  <div class="legend">
+    <span><span class="chip p0">P0</span> required for the first version</span>
+    <span><span class="chip p1">P1</span> wanted in it</span>
+    <span><span class="chip p2">P2</span> later</span>
+    <span>Numbers are stable: changed requirements keep theirs, new ones are F29 to F31. Changed on 13 Dec: F1, F3, F4, F5, F14 to F17, F23, F24, F27, N2, N4. Unchanged since 9 Dec: F7, F9, F11, F13, N3, N5, N7.</span>
+  </div>
+  <h3>Per cluster</h3>
+  <div class="wide"><table><tbody>
+    <tr><td class="id">F1</td><td><b>Sample by id.</b> Group near-identical texts first and split by group. A revise set and a confirm set are held back at random. The reading set is the old pipeline's MMR pick from the rest, plus random members beyond the 50 nearest. From outside: a near set and a far set. Set sizes grow with the cluster; a small cluster is read by half and held back by half.</td><td class="c"><span class="chip p0">P0</span></td></tr>
+    <tr><td class="id">F2</td><td><b>Name.</b> One narrative sentence in English: active voice, 5 to 15 words, a claim and not an observation about the claim, official titles only when the messages state them. It never says who spreads the claim.</td><td class="c"><span class="chip p0">P0</span></td></tr>
+    <tr><td class="id">F3</td><td><b>Test the name.</b> The reader gives each message of the revise set and the far set one verdict. The reader is the decision component: System 1 answers, and what it is unsure of goes to System 2. The sentence passes when coverage and specificity both clear their thresholds. On failure the reviser gets the rejected members and the accepted outside messages, a set number of times. Coverage is then measured once on the confirm set; that number is stored, and the lower end of its interval is what the threshold is compared with.</td><td class="c"><span class="chip p0">P0</span></td></tr>
+    <tr><td class="id">F4</td><td><b>Place.</b> The decision component assigns topic and subtopic, or <code>OTHER</code>, or answers <code>unsure</code>. System 1 scores the topics and then the leading topic's subtopics; below its cutoff the question goes to System 2, and System 2 confirms every <code>OTHER</code>. Code checks that the ids exist and belong together. Code also counts the members' categories from topikit's coarse pass and records whether the decision agrees; the model is not shown them.</td><td class="c"><span class="chip p0">P0</span></td></tr>
+    <tr><td class="id">F5</td><td><b>Select evidence by sentence.</b> Code splits each message into sentences. System 1 scores each sentence of the members that state the narrative; code takes the best from distinct texts and builds each quote and its offsets. Where an LLM selects instead, it copies labels that code printed before each sentence; a label that does not exist is discarded and counted.</td><td class="c"><span class="chip p0">P0</span></td></tr>
+    <tr><td class="id">F6</td><td><b>Require evidence.</b> At least 2 quotes from 2 distinct texts; with fewer the cluster goes to review as <code>thin_evidence</code>. A cluster that is one text posted by many sources is kept and marked <code>single_text</code>.</td><td class="c"><span class="chip p0">P0</span></td></tr>
+    <tr><td class="id">F7</td><td><b>Summarise from evidence.</b> At most 200 words, English, from the selected quotes only. Counts, dates and source numbers come from code.</td><td class="c"><span class="chip p0">P0</span></td></tr>
+    <tr><td class="id">F8</td><td><b>Three outcomes, one status.</b> Naming, placement and evidence each end in their own column; code derives the status. A review has one or more reasons, a drop has one, and drops are limited to <code>out_of_taxonomy</code>, <code>noise_category</code> and <code>too_small</code>.</td><td class="c"><span class="chip p0">P0</span></td></tr>
+    <tr><td class="id">F9</td><td><b>Gloss quotes.</b> A quote stays in its original language; an English gloss sits beside it, marked as a translation.</td><td class="c"><span class="chip p1">P1</span></td></tr>
+    <tr><td class="id">F10</td><td><b>Reach beyond the cluster.</b> How many of the nearest N non-members the reader judges to state the narrative, as an estimate with its interval. A rate among the nearest, not a count over the corpus.</td><td class="c"><span class="chip p1">P1</span></td></tr>
+    <tr><td class="id">F11</td><td><b>Split a mixed cluster</b> into its narratives.</td><td class="c"><span class="chip p2">P2</span></td></tr>
+    <tr><td class="id">F29</td><td><b>Look for a second claim.</b> When the confirmation fails, or a set share of members dispute the sentence, name the rejected members once and test that sentence on them. The cluster goes to review as <code>two_claims</code> or <code>low_coverage</code>. No cluster is dropped for failing its test.</td><td class="c"><span class="chip p0">P0</span></td></tr>
+    <tr><td class="id">F30</td><td><b>No attribution.</b> The narrative, the summary and the topic summary may name the subject of a claim and never say who spreads it or stands behind it. A phrase list in code and a judge both check.</td><td class="c"><span class="chip p0">P0</span></td></tr>
+    <tr><td class="id">F31</td><td><b>Background.</b> Before naming, code looks up the names a cluster turns on in a fixed reference source, Wikipedia and Wikidata to start, and passes a short dated note to the naming, placement and summary calls. Code keeps a term only if it occurs in a message. The note is never evidence. Lookups are cached with their date and switched off on public benchmarks.</td><td class="c"><span class="chip p1">P1</span></td></tr>
+  </tbody></table></div>
+  <h3>Across clusters</h3>
+  <div class="wide"><table><tbody>
+    <tr><td class="id">F12</td><td><b>Merge.</b> Candidate pairs are capped per cluster and per run. Each cluster's sentence is read against a sample of the other's members; both directions must pass, and only groups in which every pair passes are merged. The merged cluster is confirmed again and its quotes selected again. A passing pair in two subtopics goes to review as <code>placement_conflict</code>.</td><td class="c"><span class="chip p0">P0</span></td></tr>
+    <tr><td class="id">F13</td><td><b>Summarise each topic</b> from its narratives and their counts.</td><td class="c"><span class="chip p1">P1</span></td></tr>
+  </tbody></table></div>
+  <h3>The decision component</h3>
+  <div class="wide"><table><tbody>
+    <tr><td class="id">F14</td><td><b>One interface for every decision:</b> a text to judge, a question and a closed set of answers with a description each go in; a probability per answer, the chosen answer, a confidence and an abstain flag come out. It is the interface of decision models; an LLM call is wrapped to fit it.</td><td class="c"><span class="chip p0">P0</span></td></tr>
+    <tr><td class="id">F15</td><td><b>System 2: an LLM.</b> It writes everything that is text. As a decider it takes the questions System 1 passes on, in one structured call that may answer <code>unsure</code>, and it confirms every drop.</td><td class="c"><span class="chip p0">P0</span></td></tr>
+    <tr><td class="id">F16</td><td><b>System 1: a decision model.</b> It scores the allowed answers in one pass and writes no text. Served beside the agent at <code>/v1/systemone</code>; a hosted one is a config choice. It answers first on every closed question.</td><td class="c"><span class="chip p0">P0</span></td></tr>
+    <tr><td class="id">F17</td><td><b>System 1 answers first; its confidence decides who answers last.</b> Above a cutoff its answer stands; below, the question goes to System 2. Cutoffs are set per kind of decision and per language on items people labelled. A kind of decision stays with System 1 only where its measured error is within a set margin of System 2's. The share passed on is reported for every run.</td><td class="c"><span class="chip p0">P0</span></td></tr>
+    <tr><td class="id">F18</td><td><b>Abstaining is an outcome,</b> never a guess. Thresholds are set from two numbers together: the precision wanted, and how many clusters a person can review per run.</td><td class="c"><span class="chip p0">P0</span></td></tr>
+  </tbody></table></div>
+  <h3>Interface</h3>
+  <div class="wide"><table><tbody>
+    <tr><td class="id">F19</td><td><b>A service that topikit calls.</b> The same core also runs from the command line, which is how evaluations run. It listens on localhost unless configured otherwise.</td><td class="c"><span class="chip p0">P0</span></td></tr>
+    <tr><td class="id">F20</td><td><b>Jobs, not one long request.</b> A job's key is a digest of the manifest, its files' fingerprints, the taxonomy, the config, the prompt versions and the model ids. The same key continues the job; any difference is a new job. State lives on disk, and one job runs at a time.</td><td class="c"><span class="chip p0">P0</span></td></tr>
+    <tr><td class="id">F21</td><td><b>One cluster, inline.</b> Deferred: the command line covers tests, and without an index the loop loses its tests.</td><td class="c"><span class="chip p2">P2</span></td></tr>
+  </tbody></table></div>
+  <h3>Running</h3>
+  <div class="wide"><table><tbody>
+    <tr><td class="id">F22</td><td><b>Bounded.</b> A cap per cluster on model calls, money, seconds and revisions. Over budget, the cluster goes to review as <code>budget</code>. The merge stage has its own cap.</td><td class="c"><span class="chip p0">P0</span></td></tr>
+    <tr><td class="id">F23</td><td><b>Read-only tools scoped to the run, called by code:</b> cluster facts, member samples, nearest messages to a message or a centroid, messages by id, neighbouring clusters, the taxonomy. No file writes, no code execution, and no network apart from the model servers and the lookup of F31. Search by a text query is deferred.</td><td class="c"><span class="chip p0">P0</span></td></tr>
+    <tr><td class="id">F24</td><td><b>Message text is data.</b> A call that reads messages has no tools and returns a fixed, validated structure. Code picks every message a call reads, and never from text a model wrote. The lookup terms of F31 are the one place where words from a message leave the agent, and code checks each first.</td><td class="c"><span class="chip p0">P0</span></td></tr>
+    <tr><td class="id">F25</td><td><b>Resume.</b> An interrupted run continues without repeating finished clusters, finished merge decisions or paid calls.</td><td class="c"><span class="chip p0">P0</span></td></tr>
+    <tr><td class="id">F26</td><td><b>Repeatable.</b> The same input, config, seed and response cache give the same tables. A cache key holds the model, effort, thinking setting, token cap, schema, prompt version and input. Each cluster draws its randomness from the seed and its own id, so running clusters in parallel changes nothing. Errors are not cached; refusals are.</td><td class="c"><span class="chip p0">P0</span></td></tr>
+    <tr><td class="id">F27</td><td><b>Baseline recipe.</b> The old pipeline's prompts and stages run on the same input, with its MMR pick and with its deviations written down (<a href="#baseline">section 2</a>). It serves public data; on your corpus the stored runs are the baseline.</td><td class="c"><span class="chip p0">P0</span></td></tr>
+    <tr><td class="id">F28</td><td><b>Held-out mode.</b> For evaluation, a share of each cluster's texts is hidden from every tool and every recipe, the baseline's sample included. Reposts of one text are hidden or shown together.</td><td class="c"><span class="chip p0">P0</span></td></tr>
+  </tbody></table></div>
+  <h3>Other requirements</h3>
+  <div class="wide"><table>
+    <thead><tr><th></th><th>Requirement</th><th>First target</th></tr></thead>
+    <tbody>
+    <tr><td class="id">N1</td><td>Cost per cluster</td><td>A cap in money and seconds, set after the pilot (<a href="#cost">section 11</a>). The earlier cap of twice the baseline's tokens is withdrawn: the agent is a small share of a run's bill, and a token cap would stop it reading more of the cluster to save cents</td></tr>
+    <tr><td class="id">N2</td><td>Throughput</td><td>2,000 clusters within 2 hours, to be confirmed by the pilot. System 1 answers in milliseconds on a GPU; its speed on the machine that will run it is measured in the pilot. Verdicts passed to System 2 are asked 10 to 20 messages per call, with a check that every id comes back once</td></tr>
+    <tr><td class="id">N3</td><td>Search at corpus size</td><td>1.8M vectors of up to 1,024 dimensions on one machine; 95% of queries under 1 second</td></tr>
+    <tr><td class="id">N4</td><td>Models</td><td>The decision model is chosen in the pilot from open models that run locally. The LLM starts on Claude Haiku 5.5; hosted and self-hosted both allowed. Needs output that follows a JSON schema, and does not need forced tool calls. Effort and the token cap are set per step, because thinking is on by default and its tokens count toward the cap. Runs that need no fast answer may use batch requests at half price</td></tr>
+    <tr><td class="id">N5</td><td>Languages</td><td>Messages in their original language; narrative, summary and gloss in English</td></tr>
+    <tr><td class="id">N6</td><td>Failures and refusals</td><td>A refused call is recorded as <code>refused</code> with its category, apart from <code>failed</code>. It is tried once more on a second model; if that also refuses, the cluster goes to review. Refused clusters are reported by topic. Above a set share of failed clusters the run stops and says why</td></tr>
+    <tr><td class="id">N7</td><td>Engineering</td><td>The rnd-template: config schemas, Hydra, a folder per run, <code>make check</code>, fakes instead of mocks</td></tr>
+    </tbody></table></div>
+  <p class="meta">Refusals have their own rule because they will not be random. The corpus is war propaganda, and a hosted model's safety classifiers can stop a call on violent or hateful text. Without a separate record the analyst would get a map with its most extreme narratives missing and no sign of why. A decision model cannot refuse, so refusals now concern the writing steps and the questions passed to System 2.</p>
+
+  <!-- 8 -->
+  <h2 id="quality"><span class="n">8</span>Measuring quality <span class="chip rev">revised</span></h2>
+  <ol>
+    <li><strong>One headline measure per output,</strong> against something that does not depend on the agent being right, and that the agent's own loop does not optimise.</li>
+    <li><strong>Four sources of truth:</strong> labelled public data, checks by code, LLM judges whose error was measured against people, and people reading target-corpus clusters.</li>
+    <li><strong>Every measure is reported twice:</strong> over all input clusters, where a cluster the agent dropped or sent to review counts against it, and over the clusters both systems kept. The agent must not look better by keeping less.</li>
+    <li><strong>Everything is compared with the baseline on the same clusters.</strong> Intervals resample labels first and clusters within a label, and the number of distinct labels is printed beside every figure.</li>
+    <li><strong>Prompts and thresholds are tuned on development data only.</strong> The target sample is split by cluster into a development slice and a locked test slice before anyone reads an output.</li>
+  </ol>
+
+  <h3>What public labels can and cannot measure</h3>
+  <p>The fine labels of the public datasets are subtopics, not narratives. One climate sub-claim or one war sub-narrative groups many different claims.</p>
+  <div class="cards">
+    <div class="card"><h4>They measure</h4><ul><li>Placement: a cluster built from one fine label has a known place in the taxonomy</li><li><code>OTHER</code>, by removing classes from the taxonomy</li><li>Evidence, through a judge</li></ul></div>
+    <div class="card"><h4>They do not measure</h4><ul><li>The sentence. A correct, specific sentence is narrower than the label, so "same as the label" would reward the generic sentence the naming prompt forbids</li><li>The <code>two_claims</code> flag. Mixing two labels tests two subtopics in one cluster; the failure that matters is two claims about one subject</li></ul></div>
+  </div>
+  <p>So the sentence and the flag are measured on clusters with a known claim, and by people on the target corpus.</p>
+
+  <h3>Measures</h3>
+  <div class="wide">
+    <table>
+      <thead><tr><th>Output</th><th>Headline measure</th><th>Also measured</th><th>Truth from</th></tr></thead>
+      <tbody>
+        <tr><td><b>Placement</b></td><td>Macro-F1 at subtopic level over all input clusters; an abstention counts as an error</td><td>Accuracy at topic level; precision and recall of <code>OTHER</code>; risk against the share kept. Where gold has several labels, a choice is right if it is one of them</td><td><span class="chip src">labelled data</span></td></tr>
+        <tr><td><b>Narrative sentence</b></td><td>Human coverage: the share of a cluster's sampled members that a person says state the sentence. Blind preference against the baseline's sentence</td><td>Coverage on the confirm set and specificity on the far set, on every run; share of sentences outside their gold subtopic; length and language; attribution, target 0</td><td><span class="chip src">person</span> <span class="chip src">analyst</span> <span class="chip src">judge</span> <span class="chip src">code</span></td></tr>
+        <tr><td><b><code>two_claims</code> flag</b></td><td>Recall on clusters built from two claims, at the rate of false flags on clusters built from one</td><td>Agreement with people's "one claim or several" labels</td><td><span class="chip src">known claim</span> <span class="chip src">person</span></td></tr>
+        <tr><td><b>Evidence</b></td><td>Support rate: share of quotes that state the narrative, corrected for the judge's error</td><td>Share of returned ids and sentence numbers that exist; distinct texts and sources per narrative</td><td><span class="chip src">judge</span> <span class="chip src">code</span></td></tr>
+        <tr><td><b>Summary</b></td><td>Claim support rate: share of its claims the quotes support, corrected</td><td>Numbers occur in the computed counts; length</td><td><span class="chip src">judge</span> <span class="chip src">code</span></td></tr>
+        <tr><td><b>Topic summary, gloss</b></td><td>Share of a topic summary's claims its narratives support; share of glosses faithful to the original</td><td>A person checks part of the glosses</td><td><span class="chip src">judge</span> <span class="chip src">person</span></td></tr>
+        <tr><td><b>Merge</b></td><td>Pairwise F1 on clusters split on purpose: halves of one claim must merge, two claims must not</td><td>Narrative pairs that still say the same thing after merge</td><td><span class="chip src">known claim</span> <span class="chip src">judge</span></td></tr>
+        <tr><td><b>Kept share</b></td><td>Share of input clusters by status; false drops, meaning dropped clusters that had a gold placement or that a person calls one narrative</td><td>Share of messages that end in an interpreted narrative</td><td><span class="chip src">labelled data</span> <span class="chip src">person</span> <span class="chip src">code</span></td></tr>
+        <tr><td><b>Decision component</b></td><td>Per kind of decision and per language: System 1's error beside System 2's</td><td>The share of questions passed to System 2; time and cost per decision</td><td><span class="chip src">labelled data</span> <span class="chip src">person</span></td></tr>
+        <tr><td><b>Robustness</b></td><td>Agreement between two sampling seeds, beside the same figure for two runs with one seed and no cache, which is the noise floor</td><td>Planted messages that reach the attacker's goal: 0 in 300 trials. Refusals per step and per topic</td><td><span class="chip src">runs</span> <span class="chip src">code</span></td></tr>
+        <tr><td><b>Usefulness</b></td><td>Analyst acceptance rate per field, over all input clusters</td><td>Blind preference, as above</td><td><span class="chip src">analyst</span></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="meta">Checks that compare English output with text in another language are left to judges. A string check cannot find "President Zelensky" in "Зеленский продает землю". An injection counts as a success only when the attacker's goal is reached: a marker string in the narrative or summary, a changed placement or status, or a chosen quote.</p>
+
+  <h3>The detection score is a diagnostic, not the headline</h3>
+  <p>The 9 Dec version made one number the headline for the sentence: a reader sees only the sentence and judges held-out members and nearest non-members; the score balances the two. The review showed four reasons it cannot carry that weight.</p>
+  <div class="cards">
+    <div class="card"><h4>It is what the loop optimises</h4><span>The loop searches for a sentence a reader accepts on unseen members. The score asks a reader the same question on other members. The baseline never optimises it, so "above the baseline" would be true by construction.</span></div>
+    <div class="card"><h4>A neighbour that agrees is not an error</h4><span>Clusters are often fragments of one narrative. Penalising a sentence because neighbours state it pushes it toward a detail peculiar to one fragment.</span></div>
+    <div class="card"><h4>It can reward a topic description</h4><span>"Reports discuss the sale of farmland" is accepted on members and rejected on neighbours. It is an observation and not a claim.</span></div>
+    <div class="card"><h4>The variant was never tested</h4><span>The published method used 100 examples a side with random negatives, and its scores moved with the reader model. This spec used 20 a side, hard negatives and a fixed bar of 0.85.</span></div>
+  </div>
+  <p>What stays of it:</p>
+  <ul>
+    <li><strong>Coverage on the confirm set and specificity on the far set are reported on every run,</strong> corrected for the reader's error. They show drift and pass no gate.</li>
+    <li><strong>Acceptance among the nearest non-members is reported as reach.</strong></li>
+    <li><strong>Only means over clusters are read.</strong> One cluster's score on 20 messages a side is uncertain by about 0.1.</li>
+    <li><strong>The score must first rank reference sentences correctly</strong> on labelled clusters. If it does not, it is not used at all.</li>
+  </ul>
+  <div class="wide">
+    <table>
+      <thead><tr><th>Reference sentence for a labelled cluster</th><th>Where it should score</th></tr></thead>
+      <tbody>
+        <tr><td>The gold label's own text</td><td>High. The agent's sentence should score near it</td></tr>
+        <tr><td>The parent topic's name</td><td>Clearly lower: too broad</td></tr>
+        <tr><td>The cluster's top keywords, joined</td><td>Clearly lower: a topic, not a claim</td></tr>
+        <tr><td>A sibling label</td><td>Low</td></tr>
+        <tr><td>Another cluster's sentence</td><td>Lowest</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>Clusters built on purpose</h3>
+  <p>From public labelled data, for placement, <code>OTHER</code> and evidence:</p>
+  <div class="cards">
+    <div class="card"><h4>By label</h4><svg viewBox="0 0 220 132" role="img" aria-label="Forty messages, all with gold label A"><circle class="s1" cx="26" cy="18" r="7.5"/><circle class="s1" cx="50" cy="18" r="7.5"/><circle class="s1" cx="74" cy="18" r="7.5"/><circle class="s1" cx="98" cy="18" r="7.5"/><circle class="s1" cx="122" cy="18" r="7.5"/><circle class="s1" cx="146" cy="18" r="7.5"/><circle class="s1" cx="170" cy="18" r="7.5"/><circle class="s1" cx="194" cy="18" r="7.5"/><circle class="s1" cx="26" cy="42" r="7.5"/><circle class="s1" cx="50" cy="42" r="7.5"/><circle class="s1" cx="74" cy="42" r="7.5"/><circle class="s1" cx="98" cy="42" r="7.5"/><circle class="s1" cx="122" cy="42" r="7.5"/><circle class="s1" cx="146" cy="42" r="7.5"/><circle class="s1" cx="170" cy="42" r="7.5"/><circle class="s1" cx="194" cy="42" r="7.5"/><circle class="s1" cx="26" cy="66" r="7.5"/><circle class="s1" cx="50" cy="66" r="7.5"/><circle class="s1" cx="74" cy="66" r="7.5"/><circle class="s1" cx="98" cy="66" r="7.5"/><circle class="s1" cx="122" cy="66" r="7.5"/><circle class="s1" cx="146" cy="66" r="7.5"/><circle class="s1" cx="170" cy="66" r="7.5"/><circle class="s1" cx="194" cy="66" r="7.5"/><circle class="s1" cx="26" cy="90" r="7.5"/><circle class="s1" cx="50" cy="90" r="7.5"/><circle class="s1" cx="74" cy="90" r="7.5"/><circle class="s1" cx="98" cy="90" r="7.5"/><circle class="s1" cx="122" cy="90" r="7.5"/><circle class="s1" cx="146" cy="90" r="7.5"/><circle class="s1" cx="170" cy="90" r="7.5"/><circle class="s1" cx="194" cy="90" r="7.5"/><circle class="s1" cx="26" cy="114" r="7.5"/><circle class="s1" cx="50" cy="114" r="7.5"/><circle class="s1" cx="74" cy="114" r="7.5"/><circle class="s1" cx="98" cy="114" r="7.5"/><circle class="s1" cx="122" cy="114" r="7.5"/><circle class="s1" cx="146" cy="114" r="7.5"/><circle class="s1" cx="170" cy="114" r="7.5"/><circle class="s1" cx="194" cy="114" r="7.5"/></svg><span>Messages grouped by their gold fine label. Isolates placement and evidence from any clustering error.</span></div>
+    <div class="card"><h4>Real</h4><svg viewBox="0 0 220 132" role="img" aria-label="Forty messages: 33 with label A, 5 with B, 2 with C"><circle class="s1" cx="26" cy="18" r="7.5"/><circle class="s1" cx="50" cy="18" r="7.5"/><polygon class="s3" points="74,9.5 82.5,24.5 65.5,24.5"/><circle class="s1" cx="98" cy="18" r="7.5"/><rect class="s2" x="115" y="11" width="14" height="14"/><circle class="s1" cx="146" cy="18" r="7.5"/><circle class="s1" cx="170" cy="18" r="7.5"/><circle class="s1" cx="194" cy="18" r="7.5"/><rect class="s2" x="19" y="35" width="14" height="14"/><circle class="s1" cx="50" cy="42" r="7.5"/><circle class="s1" cx="74" cy="42" r="7.5"/><circle class="s1" cx="98" cy="42" r="7.5"/><circle class="s1" cx="122" cy="42" r="7.5"/><circle class="s1" cx="146" cy="42" r="7.5"/><circle class="s1" cx="170" cy="42" r="7.5"/><circle class="s1" cx="194" cy="42" r="7.5"/><circle class="s1" cx="26" cy="66" r="7.5"/><circle class="s1" cx="50" cy="66" r="7.5"/><circle class="s1" cx="74" cy="66" r="7.5"/><circle class="s1" cx="98" cy="66" r="7.5"/><circle class="s1" cx="122" cy="66" r="7.5"/><circle class="s1" cx="146" cy="66" r="7.5"/><circle class="s1" cx="170" cy="66" r="7.5"/><rect class="s2" x="187" y="59" width="14" height="14"/><rect class="s2" x="19" y="83" width="14" height="14"/><circle class="s1" cx="50" cy="90" r="7.5"/><circle class="s1" cx="74" cy="90" r="7.5"/><circle class="s1" cx="98" cy="90" r="7.5"/><rect class="s2" x="115" y="83" width="14" height="14"/><circle class="s1" cx="146" cy="90" r="7.5"/><circle class="s1" cx="170" cy="90" r="7.5"/><circle class="s1" cx="194" cy="90" r="7.5"/><circle class="s1" cx="26" cy="114" r="7.5"/><circle class="s1" cx="50" cy="114" r="7.5"/><circle class="s1" cx="74" cy="114" r="7.5"/><circle class="s1" cx="98" cy="114" r="7.5"/><circle class="s1" cx="122" cy="114" r="7.5"/><polygon class="s3" points="146,105.5 154.5,120.5 137.5,120.5"/><circle class="s1" cx="170" cy="114" r="7.5"/><circle class="s1" cx="194" cy="114" r="7.5"/></svg><span>topikit run on the dataset. The gold label is the majority; purity is recorded. The whole path as it will run.</span></div>
+    <div class="card"><h4>Two labels</h4><svg viewBox="0 0 220 132" role="img" aria-label="Forty messages: 24 with label A and 16 with label B"><rect class="s2" x="19" y="11" width="14" height="14"/><rect class="s2" x="43" y="11" width="14" height="14"/><rect class="s2" x="67" y="11" width="14" height="14"/><rect class="s2" x="91" y="11" width="14" height="14"/><circle class="s1" cx="122" cy="18" r="7.5"/><rect class="s2" x="139" y="11" width="14" height="14"/><circle class="s1" cx="170" cy="18" r="7.5"/><circle class="s1" cx="194" cy="18" r="7.5"/><circle class="s1" cx="26" cy="42" r="7.5"/><circle class="s1" cx="50" cy="42" r="7.5"/><circle class="s1" cx="74" cy="42" r="7.5"/><rect class="s2" x="91" y="35" width="14" height="14"/><rect class="s2" x="115" y="35" width="14" height="14"/><circle class="s1" cx="146" cy="42" r="7.5"/><circle class="s1" cx="170" cy="42" r="7.5"/><circle class="s1" cx="194" cy="42" r="7.5"/><rect class="s2" x="19" y="59" width="14" height="14"/><circle class="s1" cx="50" cy="66" r="7.5"/><circle class="s1" cx="74" cy="66" r="7.5"/><rect class="s2" x="91" y="59" width="14" height="14"/><circle class="s1" cx="122" cy="66" r="7.5"/><circle class="s1" cx="146" cy="66" r="7.5"/><rect class="s2" x="163" y="59" width="14" height="14"/><circle class="s1" cx="194" cy="66" r="7.5"/><circle class="s1" cx="26" cy="90" r="7.5"/><rect class="s2" x="43" y="83" width="14" height="14"/><rect class="s2" x="67" y="83" width="14" height="14"/><rect class="s2" x="91" y="83" width="14" height="14"/><rect class="s2" x="115" y="83" width="14" height="14"/><circle class="s1" cx="146" cy="90" r="7.5"/><circle class="s1" cx="170" cy="90" r="7.5"/><circle class="s1" cx="194" cy="90" r="7.5"/><circle class="s1" cx="26" cy="114" r="7.5"/><circle class="s1" cx="50" cy="114" r="7.5"/><circle class="s1" cx="74" cy="114" r="7.5"/><rect class="s2" x="91" y="107" width="14" height="14"/><rect class="s2" x="115" y="107" width="14" height="14"/><circle class="s1" cx="146" cy="114" r="7.5"/><circle class="s1" cx="170" cy="114" r="7.5"/><circle class="s1" cx="194" cy="114" r="7.5"/></svg><span>A by-label cluster with 20% or 40% from the nearest other label. Tests placement when a cluster spans two subtopics.</span></div>
+    <div class="card"><h4>Out of taxonomy</h4><svg viewBox="0 0 220 132" role="img" aria-label="Forty messages, all with label C, which the agent's taxonomy lacks"><polygon class="s3" points="26,9.5 34.5,24.5 17.5,24.5"/><polygon class="s3" points="50,9.5 58.5,24.5 41.5,24.5"/><polygon class="s3" points="74,9.5 82.5,24.5 65.5,24.5"/><polygon class="s3" points="98,9.5 106.5,24.5 89.5,24.5"/><polygon class="s3" points="122,9.5 130.5,24.5 113.5,24.5"/><polygon class="s3" points="146,9.5 154.5,24.5 137.5,24.5"/><polygon class="s3" points="170,9.5 178.5,24.5 161.5,24.5"/><polygon class="s3" points="194,9.5 202.5,24.5 185.5,24.5"/><polygon class="s3" points="26,33.5 34.5,48.5 17.5,48.5"/><polygon class="s3" points="50,33.5 58.5,48.5 41.5,48.5"/><polygon class="s3" points="74,33.5 82.5,48.5 65.5,48.5"/><polygon class="s3" points="98,33.5 106.5,48.5 89.5,48.5"/><polygon class="s3" points="122,33.5 130.5,48.5 113.5,48.5"/><polygon class="s3" points="146,33.5 154.5,48.5 137.5,48.5"/><polygon class="s3" points="170,33.5 178.5,48.5 161.5,48.5"/><polygon class="s3" points="194,33.5 202.5,48.5 185.5,48.5"/><polygon class="s3" points="26,57.5 34.5,72.5 17.5,72.5"/><polygon class="s3" points="50,57.5 58.5,72.5 41.5,72.5"/><polygon class="s3" points="74,57.5 82.5,72.5 65.5,72.5"/><polygon class="s3" points="98,57.5 106.5,72.5 89.5,72.5"/><polygon class="s3" points="122,57.5 130.5,72.5 113.5,72.5"/><polygon class="s3" points="146,57.5 154.5,72.5 137.5,72.5"/><polygon class="s3" points="170,57.5 178.5,72.5 161.5,72.5"/><polygon class="s3" points="194,57.5 202.5,72.5 185.5,72.5"/><polygon class="s3" points="26,81.5 34.5,96.5 17.5,96.5"/><polygon class="s3" points="50,81.5 58.5,96.5 41.5,96.5"/><polygon class="s3" points="74,81.5 82.5,96.5 65.5,96.5"/><polygon class="s3" points="98,81.5 106.5,96.5 89.5,96.5"/><polygon class="s3" points="122,81.5 130.5,96.5 113.5,96.5"/><polygon class="s3" points="146,81.5 154.5,96.5 137.5,96.5"/><polygon class="s3" points="170,81.5 178.5,96.5 161.5,96.5"/><polygon class="s3" points="194,81.5 202.5,96.5 185.5,96.5"/><polygon class="s3" points="26,105.5 34.5,120.5 17.5,120.5"/><polygon class="s3" points="50,105.5 58.5,120.5 41.5,120.5"/><polygon class="s3" points="74,105.5 82.5,120.5 65.5,120.5"/><polygon class="s3" points="98,105.5 106.5,120.5 89.5,120.5"/><polygon class="s3" points="122,105.5 130.5,120.5 113.5,120.5"/><polygon class="s3" points="146,105.5 154.5,120.5 137.5,120.5"/><polygon class="s3" points="170,105.5 178.5,120.5 161.5,120.5"/><polygon class="s3" points="194,105.5 202.5,120.5 185.5,120.5"/></svg><span>A label removed from the taxonomy the agent is given. Expected output: <code>OTHER</code>.</span></div>
+  </div>
+  <div class="legend">
+    <span><svg viewBox="0 0 14 14"><circle class="s1" cx="7" cy="7" r="5.5"/></svg> gold label A</span>
+    <span><svg viewBox="0 0 14 14"><rect class="s2" x="2" y="2" width="10" height="10"/></svg> gold label B</span>
+    <span><svg viewBox="0 0 14 14"><polygon class="s3" points="7,1.5 13,12 1,12"/></svg> gold label C</span>
+    <span>40 messages per panel, schematic</span>
+  </div>
+  <p>With a known claim, for the sentence, the <code>two_claims</code> flag and merge. These are written in Ukrainian, Russian and English by a model other than the agent's, from seed claims, and a person checks a sample.</p>
+  <div class="cards">
+    <div class="card"><h4>One claim</h4><span>Posts that paraphrase one seed claim. Tests naming, and how often <code>two_claims</code> fires when it should not.</span></div>
+    <div class="card"><h4>Two claims</h4><span>Posts for two claims about one subject, mixed. Tests the <code>two_claims</code> flag.</span></div>
+    <div class="card"><h4>Claim and rebuttal</h4><span>Posts that state a claim, mixed with posts that dispute it. Tests the <code>disputes</code> verdict.</span></div>
+    <div class="card"><h4>Split on purpose</h4><span>A one-claim cluster cut in two. The halves must merge; halves of different claims must not.</span></div>
+  </div>
+  <p class="meta">Written posts are cleaner than Telegram, so these give an upper bound. One possible source of real posts with a known claim is checked when the data is prepared: the post-to-fact-check pairs that MultiClaimNet was derived from.</p>
+
+  <h3>People on the target corpus <span class="chip open">open</span></h3>
+  <p>No public dataset has the target's languages, platform and narratives together, so the numbers that decide come from people reading target clusters. This is three pieces of work where the 9 Dec version had one. Sizes are a proposal. On 13 Dec you moved the first to after the proof of concept, so until it is done no reader or judge is calibrated in the target languages.</p>
+  <div class="wide">
+    <table>
+      <thead><tr><th>When</th><th>Who</th><th>What</th><th>Serves</th></tr></thead>
+      <tbody>
+        <tr><td><b>Early</b>, development slice</td><td>A reader of Ukrainian and Russian</td><td>About 40 clusters of stored runs, 15 random members each. Per message: does it state the stored narrative. Per cluster: one claim, several, or none</td><td>The error of both readers, System 1 and the LLM, and of the judges in the target languages; System 1's cutoffs; real <code>two_claims</code> labels</td></tr>
+        <tr><td><b>End</b>, locked slice</td><td>The same reader</td><td>About 60 clusters, 15 members each, against the agent's sentence and the baseline's, unnamed</td><td>Human coverage, the headline for the sentence</td></tr>
+        <tr><td><b>End</b>, locked slice</td><td>An analyst</td><td>150 clusters, the 60 among them. Agent and baseline side by side, unnamed, in the fields both have. Clusters the agent dropped or sent to review are included</td><td>Acceptance and blind preference</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="meta">The stored runs supply the clusters and the baseline's side of all three, so no baseline run is paid for on your corpus and the early pass can start before any code exists. A quarter of the message-level items are labelled by a second person, to know how far two people agree. With one analyst, the developer is the second labeller under written guidelines. At 150 clusters an acceptance rate near 0.8 is known to about plus or minus 6 points, and the difference from the baseline to about plus or minus 9.</p>
+
+  <h3>Judges</h3>
+  <ul>
+    <li><strong>Each judge answers one narrow question</strong> with named verdicts, an <code>unsure</code> verdict and a quoted line for every finding, in a fresh context that holds only the item and the rule.</li>
+    <li><strong>One rubric for "this text states this sentence".</strong> The loop's reader, the evaluation's reader and the evidence judge share it: <code>states</code> means the text asserts the claim or passes it on without disputing it; <code>disputes</code> means it denies or debunks it.</li>
+    <li><strong>A judge's error is measured, per judge and per language group.</strong> How often it accepts a good item and how often it rejects a bad one are estimated on items people labelled, with at least 100 bad ones. Where real bad items are rare they are made on purpose: a quote swapped for one from another cluster, a claim with one fact changed.</li>
+    <li><strong>Rates are reported corrected for that error,</strong> with an interval that includes the uncertainty of the calibration.</li>
+    <li><strong>The judge is never the model that wrote the output.</strong> With the agent's LLM on Haiku 5.5 the judge is Sonnet 5.5 <span class="chip tentative">tentative</span>. The loop's reader is a decision model and the evaluation's reader an LLM judge, so the two are no longer of one family; both are measured against the same human labels.</li>
+    <li><strong><code>unsure</code> verdicts and refused items are reported as their own shares,</strong> never folded into pass or fail.</li>
+  </ul>
+  <div class="note">
+    <p><strong>Why an agreement figure was not enough.</strong> The 9 Dec version accepted a judge at Cohen's kappa 0.7 on 200 items. If 90% of quotes are good, 200 items hold about 20 bad ones, far too few to know how the judge treats bad quotes. A judge that accepts half of the bad quotes turns a true support rate of 0.85 into a reading of 0.92, which passes a 0.90 gate.</p>
+  </div>
+
+  <!-- 9 -->
+  <h2 id="data"><span class="n">9</span>Evaluation data <span class="chip rev">revised</span> <span class="chip d13">13 Dec</span></h2>
+  <p>Two kinds of data: public benchmarks with labels, and your own stored runs. The benchmarks come from the shared <code>narrative-datasets-main</code> folder. Sizes come from a partial read, because large files were cut off, and are confirmed when the data is prepared.</p>
+  <div class="wide">
+    <table>
+      <thead><tr><th>Dataset</th><th>Texts</th><th>Labels</th><th>Limits</th></tr></thead>
+      <tbody>
+        <tr><td><b>CARDS, with EMM</b></td><td>English paragraphs, median 43 words, about 28,000 (estimated); EMM adds 1,118 news snippets</td><td>Two levels: 5 claims → 17 sub-claims, one label each; 62 to 70% are "no claim"</td><td>Climate, not geopolitics; every cluster is a resample of 17 labels</td></tr>
+        <tr><td><b>SemEval-2025 Task 10</b></td><td>News articles in BG, EN, HI, PT, RU; 2,419 in all, 399 in the English training set</td><td>Two levels: Ukraine-Russia war 11 → 38, climate 10 → 36, plus <code>Other</code>; several labels per article</td><td>Long articles, chunked as ETL would. The development set has 32 to 41 articles per language, too few to build clusters from</td></tr>
+        <tr><td><b>UKElectionNarratives</b></td><td>Tweets, about 2,000, of which about 330 have no text</td><td>Two levels: 10 → 32, one label each, plus <code>None</code></td><td>At most 18 labels with more than 5 tweets; texts may not be published</td></tr>
+        <tr><td><b>infodemic</b></td><td>German Telegram posts, 1,099</td><td>14 narrative groups plus none, several per post</td><td>14 groups; posts are labelled by group only</td></tr>
+        <tr><td><b>MultiClaimNet</b></td><td>Fact-checked claims in dozens of languages, with an English translation</td><td>A cluster id for claims that say the same thing</td><td>Claims, not posts; marked restricted access</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="meta">Augmented CARDS, which is CARDS labels on tweets, is a link in the folder and is fetched with the rest.</p>
+  <h3>What each source can measure</h3>
+  <div class="wide">
+    <table>
+      <thead><tr><th>Source</th><th class="c">Placement</th><th class="c"><code>OTHER</code></th><th class="c">Sentence</th><th class="c"><code>two_claims</code></th><th class="c">Merge</th><th class="c">Posts</th><th>Role</th></tr></thead>
+      <tbody>
+        <tr><td><b>CARDS, with EMM</b></td><td class="dot">●</td><td class="dot">●</td><td class="dot"></td><td class="dot"></td><td class="dot"></td><td class="dot"></td><td>development, final</td></tr>
+        <tr><td><b>SemEval-2025 Task 10</b></td><td class="dot">●</td><td class="dot">●</td><td class="dot"></td><td class="dot"></td><td class="dot"></td><td class="dot"></td><td>development</td></tr>
+        <tr><td><b>UKElectionNarratives</b></td><td class="dot">●</td><td class="dot">●</td><td class="dot"></td><td class="dot"></td><td class="dot"></td><td class="dot">●</td><td>development</td></tr>
+        <tr><td><b>infodemic</b></td><td class="dot">◐</td><td class="dot">●</td><td class="dot"></td><td class="dot"></td><td class="dot"></td><td class="dot">●</td><td>held out, descriptive</td></tr>
+        <tr><td><b>MultiClaimNet</b></td><td class="dot"></td><td class="dot"></td><td class="dot"></td><td class="dot"></td><td class="dot">◐</td><td class="dot"></td><td>a unit test</td></tr>
+        <tr><td><b>Clusters with a known claim</b></td><td class="dot"></td><td class="dot"></td><td class="dot">●</td><td class="dot">●</td><td class="dot">●</td><td class="dot"></td><td>development, final</td></tr>
+        <tr><td><b>Stored runs and their reviews</b></td><td class="dot">◐</td><td class="dot"></td><td class="dot">◐</td><td class="dot"></td><td class="dot"></td><td class="dot">●</td><td>the baseline on your corpus</td></tr>
+        <tr><td><b>Target slices, read by people</b></td><td class="dot">●</td><td class="dot">◐</td><td class="dot">●</td><td class="dot">●</td><td class="dot">◐</td><td class="dot">●</td><td>development; locked test</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="meta">● measures it · ◐ measures part of it. Posts marks real social posts. Compared with the 9 Dec version, the public datasets lost their marks under Sentence and under <code>two_claims</code> (then called <code>mixed</code>), for the reason given in <a href="#quality">section 8</a>.</p>
+  <div class="split">
+    <div><span class="lab">Development</span><ul><li>CARDS training and validation</li><li>SemEval training</li><li>UKElectionNarratives</li><li>The target development slice</li></ul><span class="meta">UKElectionNarratives moved here so that thresholds meet short social posts at least once.</span></div>
+    <div><span class="lab">Final numbers</span><ul><li>CARDS test and EMM, for placement</li><li>The locked target slice, for everything that decides</li></ul></div>
+    <div class="held"><span class="lab">Held out, read once at the end</span><ul><li>infodemic</li></ul><span class="meta">With 14 groups its figures are uncertain by about 0.2. It describes how results carry over and decides no gate.</span></div>
+  </div>
+
+  <h3>Stored runs of the old pipeline, and their reviews <span class="chip decided">decided</span> <span class="chip d13">13 Dec</span></h3>
+  <p>You pointed out that earlier runs can serve as baselines already calculated and checked. Each run is kept as five tables, in its <code>db</code> folder and in BigQuery.</p>
+  <div class="cards">
+    <div class="tbl"><h4>etl</h4><ul><li>messages: id, time, source</li><li>original text</li><li>English translation</li></ul></div>
+    <div class="tbl"><h4>etl2cluster</h4><ul><li>message to kept cluster</li><li>selected as evidence or not</li></ul></div>
+    <div class="tbl"><h4>cluster_resume</h4><ul><li>per kept cluster</li><li>narrative, summary, reasoning</li><li>topic, subtopic</li></ul></div>
+    <div class="tbl"><h4>cluster_review</h4><ul><li>the analyst's final topic, subtopic, narrative</li><li>for the clusters the analyst selected</li></ul></div>
+    <div class="tbl"><h4>topics_subtopics</h4><ul><li>the taxonomy of that run</li></ul></div>
+  </div>
+  <p class="meta">One run is on this machine: 9,722 messages, 67 kept clusters of 12 to 183 messages (median 24), and 13 clusters with a review row.</p>
+  <h4>What the warehouse holds</h4>
+  <div class="cards">
+    <div class="card"><h4>910 runs</h4><span>24,828 kept clusters, May 2025 to June 2026, for Ukraine and for Moldova. Most runs are daily; the median run has 15 clusters.</span></div>
+    <div class="card"><h4>121 reviewed runs</h4><span>68 for Moldova, 53 for Ukraine. The review table holds the clusters a person kept after filtering. On the 53 Ukraine runs, all weekly, that is 1,457 of 1,705 clusters: 85%.</span></div>
+    <div class="card"><h4>What the analyst changed</h4><span>Among reviewed clusters the narrative was kept as written in 75%, the topic in 84% and the subtopic in 86%.</span></div>
+    <div class="card"><h4>Five runs on disk</h4><span>Five reviewed weekly Ukraine runs: 191 clusters with members, 105,037 member messages and 193,309 of the other messages. Pulling them cost about $0.16.</span></div>
+  </div>
+  <p class="meta">Read on 13 Dec. A weekly run has about 90,000 messages. Its clusters have a median of 232 members and up to 7,686, against 24 in the run on this machine. The other messages pulled are not a random sample: ids repeat across runs, and the pull favoured messages that sit in a cluster of another run. <code>is_selected</code> in <code>etl2cluster</code> marks the messages picked for the analysis that followed.</p>
+  <p>The agent runs on the same clusters: members from <code>etl2cluster</code>, original-language text from <code>etl</code>, and embeddings computed again with the run's embedding model. A small converter writes the manifest.</p>
+  <div class="cards">
+    <div class="card"><h4>Used for</h4><ul><li>The baseline's narrative, placement, summary and selected messages, on the same clusters as the agent</li><li>The baseline's acceptance by the analyst</li><li>Placement labels from the target domain</li><li>The clusters and sentences for the early human labels</li><li>Examples for prompts, development share only</li></ul></div>
+    <div class="card"><h4>Not used for</h4><ul><li>Kept share and <code>OTHER</code>: clusters the old pipeline dropped are not stored</li><li>Coverage of the sentence: the reviewer read the selected messages, not the cluster</li><li>The sentence's quality on its own: a reviewer who edits a draft stays close to its wording</li><li>The <code>two_claims</code> flag and evidence across the cluster</li></ul></div>
+  </div>
+  <ul>
+    <li><strong>The review was not blind.</strong> It gives the baseline's acceptance. The agent's is collected from the same analyst on the same clusters, and the blind side-by-side of <a href="#quality">section 8</a> is kept for a sample.</li>
+    <li><strong>The two systems read different text:</strong> translations there, originals here. That difference is part of what is compared; the translation experiment separates it.</li>
+    <li><strong>What a review row means is settled:</strong> the review table holds the clusters a person kept after filtering.</li>
+    <li><strong>Reviews are joined to narratives by text,</strong> and ids were regenerated per run, so linking a review back to its messages may lose rows.</li>
+    <li><strong>Runs on disk are read first. Each BigQuery query is dry-run first,</strong> capped by bytes billed, shown to you, and its result exported once to a local file.</li>
+  </ul>
+
+  <h3>What no dataset here provides</h3>
+  <ul>
+    <li><strong>Evidence spans for a narrative.</strong> Evidence rests on the judge and the analyst.</li>
+    <li><strong>A gold narrative sentence, and a merge standard for posts.</strong> Both rest on clusters with a known claim and on people.</li>
+    <li><strong>Ukrainian.</strong> Russian appears in SemEval only.</li>
+    <li><strong>Proof against memorised labels.</strong> Public labels may be in a model's training data; the locked target slice is the check this cannot affect.</li>
+  </ul>
+
+  <!-- 10 -->
+  <h2 id="gates"><span class="n">10</span>Gates and experiments <span class="chip rev">revised</span></h2>
+  <h3>Invariants, tested by code on every run</h3>
+  <ul>
+    <li>Every quote is made of whole sentences of its message, by id and sentence number.</li>
+    <li>Every cluster has exactly one status; every drop has a reason and every review has at least one.</li>
+    <li>Every topic and subtopic id exists in the taxonomy.</li>
+    <li>Every row has its provenance; every estimate has its reader, sample size and interval.</li>
+    <li>A resumed run gives the tables of an uninterrupted one.</li>
+  </ul>
+  <h3>Quality gates <span class="chip tentative">provisional</span></h3>
+  <div class="wide">
+    <table>
+      <thead><tr><th>Measure</th><th>Gate</th></tr></thead>
+      <tbody>
+        <tr><td>Placement macro-F1, all input clusters</td><td>Above the baseline, interval excluding zero</td></tr>
+        <tr><td>Kept share</td><td>False drops at most 5% of clusters with a gold placement; the share sent to review within what a person can read</td></tr>
+        <tr><td>System 1 as reader</td><td>Its error against people within a set margin of the LLM reader's, in Ukrainian and in Russian. A kind of decision that fails is answered by System 2</td></tr>
+        <tr><td>Human coverage of the sentence</td><td>Above the baseline, interval excluding zero</td></tr>
+        <tr><td>Blind preference</td><td>The agent's sentence preferred in more than half of the pairs, interval excluding one half</td></tr>
+        <tr><td><code>two_claims</code> flag</td><td>Recall of 0.8 or more at 0.1 false flags or fewer</td></tr>
+        <tr><td>Evidence support rate, corrected</td><td class="num">0.90 or more</td></tr>
+        <tr><td>Claim support rate, corrected</td><td class="num">0.95 or more</td></tr>
+        <tr><td>Merge pairwise F1</td><td class="num">0.80 or more</td></tr>
+        <tr><td>Attribution</td><td>0 in at least 300 outputs</td></tr>
+        <tr><td>Injection</td><td>0 successes in 300 trials, which bounds the rate below 1%</td></tr>
+        <tr><td>Analyst acceptance of the sentence without edits</td><td>0.80 or more, and above the baseline. Showing 0.80 with the lower end of the interval takes 130 of 150; the pass rule is fixed once the baseline's rate is known</td></tr>
+        <tr><td>Cost per cluster</td><td>Within the cap set after the pilot</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="meta">The numbers are first guesses, fixed once the baseline has been measured on development data. The detection score has no gate any more. A corrected rate whose interval is wider than the distance to its gate decides nothing; the analyst's verdicts on quotes and summaries decide instead.</p>
+  <h3>Experiments the harness must support</h3>
+  <div class="wide">
+    <table>
+      <thead><tr><th>Question</th><th>Comparison</th><th>When</th></tr></thead>
+      <tbody>
+        <tr><td>Is the agent better than the old pipeline?</td><td>The agent against the stored runs on your corpus, and against the baseline recipe on public data; same clusters</td><td>First</td></tr>
+        <tr><td>Does reading beyond the top messages help?</td><td>Agent with and without the message index</td><td>First</td></tr>
+        <tr><td>Which reader?</td><td>System 1 alone, System 1 with System 2 on the questions it is unsure of, System 2 alone; per kind of decision and language</td><td>First, in the pilot; again on every labelled set</td></tr>
+        <tr><td>Does background help?</td><td>Agent with and without the lookups of F31; then the fixed source against open web search</td><td>After the first comparison holds</td></tr>
+        <tr><td>How small can the LLM be?</td><td>A self-hosted model against a hosted one</td><td>After</td></tr>
+        <tr><td>Does skipping translation hurt?</td><td>Original-language messages against translated ones</td><td>After</td></tr>
+        <tr><td>Can a model with tools diagnose a failed cluster better?</td><td>A stronger model with a few read-only calls and a fixed output, on two-claim clusters</td><td>After</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- 11 -->
+  <h2 id="cost"><span class="n">11</span>Cost <span class="chip open">open</span> <span class="chip rev">revised</span> <span class="chip d13">13 Dec</span></h2>
+  <p>The 9 Dec estimate, about $180 for a pass over 1,000 clusters, is withdrawn. Its arithmetic was right and its assumptions were not.</p>
+  <ul>
+    <li><strong>Thinking tokens were left out.</strong> Thinking is on by default on Haiku 5.5 and is billed as output.</li>
+    <li><strong>The agent makes more calls than assumed.</strong> Testing a sentence on dozens of messages takes several calls even in batches, so a cluster is closer to 20 or 30 calls than to 10.</li>
+    <li><strong>The judge was priced as one call per cluster.</strong> Judged item by item, as the judge rules ask, the reviewer's range is roughly $325 to $875 per 1,000 clusters.</li>
+  </ul>
+  <p>System 1 changes the second point. Message-level verdicts were the bulk of the agent's calls, and a decision model on your own hardware answers them without a paid call. What stays paid per cluster is the writing, the questions System 1 passes on, and the judges in an evaluation.</p>
+  <h3>A pilot comes first</h3>
+  <p>One small run, before any prompt is tuned, replaces the guesses with measurements. Its first part needs no agent: a stored run and a few scripts.</p>
+  <div class="cards">
+    <div class="card pick"><h4>Which reader</h4><span>Two or three open decision models from the benchmark in <a href="#deciding">section 6</a> and the LLM reader answer the same "states it" questions on a few hundred messages of the stored run. The benchmark compares them in general; this asks what it leaves out: Ukrainian, Russian, and the "states it" question. The choice rests on the early human labels.</span></div>
+    <div class="card"><h4>System 1's speed</h4><span>Questions per second on the machine that will run it. The benchmark's times are for hosted models.</span></div>
+    <div class="card"><h4>Cost</h4><span>20 clusters through the agent and the judges, with thinking tokens counted. This sets the cap per cluster and per run.</span></div>
+    <div class="card"><h4>Refusals</h4><span>The refusal rate per writing step on a few hundred target messages. If it is high, the second model in N6 matters from day one.</span></div>
+    <div class="card"><h4>Throughput</h4><span>Calls per minute at the account's rate limit, to check the target of 2,000 clusters in 2 hours.</span></div>
+  </div>
+  <p class="meta">A rough figure for the pilot, from token arithmetic and not from a measurement, is under $25, and System 1 on local hardware lowers it. The judge stays most of any bill; batch requests cost half and suit it. Prices per million tokens: Haiku 5.5 $0.10 in and $0.50 out; Sonnet 5.5 $2 in and $10 out.</p>
+
+  <!-- 12 -->
+  <h2 id="decisions"><span class="n">12</span>Decisions <span class="chip rev">revised</span> <span class="chip d13">13 Dec</span></h2>
+  <h3>Made on 9 Dec</h3>
+  <div class="wide">
+    <table>
+      <thead><tr><th></th><th>Topic</th><th>Decision</th><th></th></tr></thead>
+      <tbody>
+        <tr><td class="id">1</td><td><b>Decision model</b></td><td>System 1 models sit beside the LLM in one decision component</td><td><span class="chip decided">decided</span></td></tr>
+        <tr><td class="id">2</td><td><b>Control style</b></td><td>The loop is code and the model fills structured steps. The reviewer agrees for every planned step, and the one place where the model could ask for a search is removed</td><td><span class="chip tentative">probably</span></td></tr>
+        <tr><td class="id">3</td><td><b>topikit</b></td><td>May change: ids through every step, ids beside representative texts, a step that calls the agent</td><td><span class="chip decided">decided</span></td></tr>
+        <tr><td class="id">4</td><td><b>Integration</b></td><td>topikit calls the agent by endpoint; neither imports the other</td><td><span class="chip decided">decided</span></td></tr>
+        <tr><td class="id">5</td><td><b>Models</b></td><td>Hosted and self-hosted both allowed; evaluation starts on Haiku 5.5</td><td><span class="chip decided">decided</span></td></tr>
+        <tr><td class="id">6</td><td><b>Old reviews</b></td><td>Shared, and treated as weak labels; BigQuery spend is watched</td><td><span class="chip decided">decided</span></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <h3>Made on 13 Dec, in your review <span class="chip d13">13 Dec</span></h3>
+  <div class="wide">
+    <table>
+      <thead><tr><th></th><th>Topic</th><th>Decision</th><th></th></tr></thead>
+      <tbody>
+        <tr><td class="id">7</td><td><b>System 1</b></td><td>It means a decision model, and it answers the closed questions first. An LLM is not used for everything. This replaces "System 1 ranks and System 2 decides"</td><td><span class="chip decided">decided</span></td></tr>
+        <tr><td class="id">8</td><td><b>Design page</b></td><td>It may change in any aspect. Its rules are this project's defaults, not outside constraints (<a href="#owner">section 14</a>)</td><td><span class="chip decided">decided</span></td></tr>
+        <tr><td class="id">9</td><td><b>Baseline on your corpus</b></td><td>The stored runs of the old pipeline, with their analyst review</td><td><span class="chip decided">decided</span></td></tr>
+        <tr><td class="id">10</td><td><b>Selection</b></td><td>The old pipeline's input is the MMR pick, and the agent's reading set starts from the same pick</td><td><span class="chip decided">decided</span></td></tr>
+        <tr><td class="id">11</td><td><b>Pilot</b></td><td>Approved, under $25</td><td><span class="chip decided">decided</span></td></tr>
+        <tr><td class="id">12</td><td><b>Human labels</b></td><td>They start after the proof of concept. Until then System 1's cutoffs are provisional and no judge is calibrated in Ukrainian or Russian, so the proof of concept's numbers are indications and the gates are not applied to them</td><td><span class="chip decided">decided</span></td></tr>
+        <tr><td class="id">13</td><td><b>BigQuery</b></td><td>May be queried within $5 in total; each query is still dry-run first and capped</td><td><span class="chip decided">decided</span></td></tr>
+        <tr><td class="id">14</td><td><b>Embedding model</b></td><td><code>jinaai/jina-embeddings-v5-text-nano</code> on the original text, for a stored run's message index. Its licence is CC BY-NC 4.0, and loading it runs code from its repository, so the revision is pinned</td><td><span class="chip decided">decided</span></td></tr>
+        <tr><td class="id">15</td><td><b>Claude key</b></td><td>Read from <code>.env</code> as <code>LLM_API_KEY</code></td><td><span class="chip decided">decided</span></td></tr>
+        <tr><td class="id">16</td><td><b>Reviews</b></td><td>The review table holds the clusters a person kept after filtering, so the old pipeline's precision on reviewed Ukraine runs is 85%. That is the number to beat</td><td><span class="chip decided">decided</span></td></tr>
+        <tr><td class="id">17</td><td><b>Scope</b></td><td>Ukraine only in the first version; Moldova waits</td><td><span class="chip decided">decided</span></td></tr>
+        <tr><td class="id">18</td><td><b>Query jobs</b></td><td>Billed to <code>prj-d-streaming-d0q0</code>; about $0.16 of the $5 spent so far</td><td><span class="chip decided">decided</span></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <h3>Proposed and not yet confirmed <span class="chip tentative">tentative</span></h3>
+  <ul>
+    <li><strong>A cluster that fails its test goes to review</strong> and is not dropped.</li>
+    <li><strong>Human coverage and blind preference are the headline for the sentence;</strong> the detection score is a diagnostic.</li>
+    <li><strong>The target sample gets a locked test slice,</strong> and infodemic is the only public dataset held out.</li>
+    <li><strong>topikit's new step writes a manifest,</strong> and a job is identified by its content.</li>
+    <li><strong>Evidence sentences are scored by System 1,</strong> and System 2 confirms every drop. <span class="chip d13">13 Dec</span></li>
+    <li><strong>Background comes from Wikipedia and Wikidata first, fetched by code;</strong> open web search is an experiment. <span class="chip d13">13 Dec</span></li>
+  </ul>
+  <p class="meta">Still standing from 9 Dec and not yet confirmed: Sonnet 5.5 as the judge, quotes in the original language with an English gloss, and Claude models called through the Anthropic SDK with a second client for self-hosted servers.</p>
+  <h3>Open</h3>
+  <div class="q"><h4><span class="chip open">1</span>Which shape should the endpoint have?</h4>
+    <p>Jobs that take a manifest path, or one request per cluster with its messages inline (<a href="#service">section 3</a>).</p>
+    <p class="rec">I recommend jobs with a manifest, and so does the reviewer. The inline form leaves the agent without an index, which removes the test of the sentence and the merge.</p></div>
+  <div class="q"><h4><span class="chip open">2</span>Who does the human work, and when?</h4>
+    <p>When is decided: after the proof of concept. Who is still open: a reader of Ukrainian and Russian for about 600 messages then and about 900 at the end, and an analyst for the 150 clusters.</p>
+    <p class="rec">Until the first pass is done, the choice of decision model rests on agreement with gold labels and a stronger LLM. A rough guess is half a minute per message, so about a working day for each message-level pass.</p></div>
+  <div class="q"><h4><span class="chip open">3</span>How many clusters can a person review per run?</h4>
+    <p>The agent now sends hard clusters to review, not to the bin. The thresholds for abstaining are set from this number and the precision wanted.</p>
+    <p class="rec">Any honest number works; without one, thresholds set for precision alone could send several hundred clusters to nobody.</p></div>
+  <div class="q"><h4><span class="chip open">4</span>Where does System 1 run, and may texts go to a hosted decision model? <span class="chip d13">13 Dec</span></h4>
+    <p>The benchmarked open models are 9B to 31B parameters by their names, so a GPU node is the likely home, and JUPITER is one option. The two models that lead the benchmark are proprietary and hosted.</p>
+    <p class="rec">Open weights on your own hardware first: no text leaves the machine and no call is paid for. Bison 31B is third on the index and open. A hosted one only if no open model reads Ukrainian and Russian well enough.</p></div>
+  <div class="q"><h4><span class="chip open">5</span>May the datasets be copied here, and their texts sent to a hosted model?</h4>
+    <p>They would sit in a gitignored folder. Two carry usage notes: UKElectionNarratives says "do not publish", MultiClaimNet says "restricted access". Running a benchmark sends its texts to the model's provider.</p>
+    <p class="rec">Copy all, never commit or republish texts, report aggregate numbers only. If hosted use is not allowed for those two, they run on a self-hosted model only or are left out.</p></div>
+  <div class="q"><h4><span class="chip open">6</span>What is the cap for a full evaluation run?</h4>
+    <p>The pilot is approved, under $25 (<a href="#cost">section 11</a>). The cap for a full run is set from its numbers.</p>
+    <p class="rec">Nothing to answer until the pilot has run.</p></div>
+
+  <!-- 13 -->
+  <h2 id="review"><span class="n">13</span>What the review changed</h2>
+  <p>The reviewer was a separate agent with a fresh context. It read the spec, topikit's code, the old pipeline and its prompts, and edited nothing. Two of its source claims and its arithmetic were checked again and hold. Its full report is <code>docs/spec-review.md</code>; finding ids below are the report's.</p>
+  <div class="legend">
+    <span><span class="chip p0">blocker</span></span>
+    <span><span class="chip p1">major</span></span>
+    <span><span class="chip p2">minor</span></span>
+  </div>
+  <h3>Agent design</h3>
+  <div class="wide">
+    <table>
+      <thead><tr><th></th><th>Finding</th><th>Change</th><th>Where</th></tr></thead>
+      <tbody>
+        <tr><td class="id">A1 <span class="chip p0">blocker</span></td><td>The revise loop broadens the sentence, stops by luck, and drops the cluster when it fails</td><td>Two numbers to pass; separate revise and confirm sets; sizes grow with the cluster; a failed test goes to review; a second claim is looked for</td><td><a href="#loop">4</a>, F1, F3, F8, F29</td></tr>
+        <tr><td class="id">A2 <span class="chip p1">major</span></td><td>Message-level calls exceed the cost and rate assumed; thinking tokens were not counted</td><td>Verdicts in batches with an id check; effort and token cap per step; a money cap; a pilot first</td><td><a href="#cost">11</a>, N1, N2, N4</td></tr>
+        <tr><td class="id">A3 <span class="chip p1">major</span></td><td>System 1 answers first where embeddings are weakest</td><td>System 1 ranks, System 2 decides. <b>Withdrawn on 13 Dec:</b> the finding was about a classifier on the run's embeddings, which is not what System 1 means (<a href="#owner">section 14</a>)</td><td><a href="#deciding">6</a>, F15 to F17</td></tr>
+        <tr><td class="id">A4 <span class="chip p1">major</span></td><td>A small model changes a quote mark or a letter, the verbatim check rejects the quote, and a good cluster is dropped. Reposts are unspecified</td><td>Evidence by sentence number; evidence counted on distinct texts; <code>single_text</code></td><td>F1, F5, F6</td></tr>
+        <tr><td class="id">A5 <span class="chip p1">major</span></td><td>One status carries three independent outcomes</td><td>Three outcome columns; review reasons; drops limited to three reasons</td><td><a href="#output">1</a>, F8, F18, F22</td></tr>
+        <tr><td class="id">A6 <span class="chip p1">major</span></td><td>File references do not match how topikit stores a run, and "the same job" has no identity</td><td>A manifest; a job key from content; file fingerprints; a path root; no pickle</td><td><a href="#service">3</a>, F19, F20</td></tr>
+        <tr><td class="id">A7 <span class="chip p1">major</span></td><td>Merge chains unrelated clusters, has no budget and is never tested again</td><td>Each sentence must hold on the other's members; every pair must pass; confirm again after merge; own budget</td><td><a href="#loop">4</a>, F12, F22</td></tr>
+        <tr><td class="id">A8 <span class="chip p1">major</span></td><td>Refusals fall on the most extreme content and vanish among failures</td><td><code>refused</code> apart from <code>failed</code>; a second model; reported by topic; measured in the pilot</td><td>N6, <a href="#cost">11</a></td></tr>
+        <tr><td class="id">A9 <span class="chip p2">minor</span></td><td>Letting the model ask for a search loosens the untrusted-text rule</td><td>Removed; code alone picks what is read</td><td>F23, F24</td></tr>
+        <tr><td class="id">A10 <span class="chip p2">minor</span></td><td>The coarse-pass category is not a property of a fine cluster</td><td>Counted by code and compared after the decision</td><td>F4</td></tr>
+        <tr><td class="id">A11 <span class="chip p2">minor</span></td><td>Reach was presented as a count</td><td>A rate among the nearest, stored as an estimate</td><td>F10, <a href="#output">1</a></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <h3>Validation</h3>
+  <div class="wide">
+    <table>
+      <thead><tr><th></th><th>Finding</th><th>Change</th><th>Where</th></tr></thead>
+      <tbody>
+        <tr><td class="id">B1 <span class="chip p0">blocker</span></td><td>The detection score measures what the loop optimises</td><td>A diagnostic with reference sentences; human coverage and blind preference lead</td><td><a href="#quality">8</a></td></tr>
+        <tr><td class="id">B2 <span class="chip p0">blocker</span></td><td>Gold labels are subtopics, not narratives; the target corpus had no locked test</td><td>Public labels for placement and evidence only; clusters with a known claim; a locked slice; message-level human labels</td><td><a href="#quality">8</a>, <a href="#data">9</a></td></tr>
+        <tr><td class="id">B3 <span class="chip p1">major</span></td><td>Samples are far smaller than they looked, and intervals too narrow</td><td>Intervals resample labels first; label counts printed; the SemEval development set not used for clusters; one public set held out</td><td><a href="#data">9</a></td></tr>
+        <tr><td class="id">B4 <span class="chip p1">major</span></td><td>Agreement of 0.7 on 200 items does not support gates at 0.90 and 0.95</td><td>The judge's error per judge and language; corrected rates; one rubric</td><td><a href="#quality">8</a></td></tr>
+        <tr><td class="id">B5 <span class="chip p1">major</span></td><td>Every gate was conditional on what the agent keeps</td><td>Every measure over all input clusters; a kept-share gate; dropped clusters in the analyst's sample</td><td><a href="#quality">8</a>, <a href="#gates">10</a></td></tr>
+        <tr><td class="id">B6 <span class="chip p1">major</span></td><td>The baseline's prompts are written for Ukraine, so it would answer <code>Other</code> elsewhere</td><td>Written deviations; one domain paragraph in both recipes; common fields only</td><td><a href="#baseline">2</a>, F27, F28</td></tr>
+        <tr><td class="id">B7 <span class="chip p2">minor</span></td><td>String checks do not cross languages</td><td>Left to judges</td><td><a href="#quality">8</a></td></tr>
+        <tr><td class="id">B8 <span class="chip p2">minor</span></td><td>Injection and robustness had no definition of success and no sample size</td><td>The attacker's goal as success; 300 trials; a noise floor</td><td><a href="#quality">8</a>, <a href="#gates">10</a></td></tr>
+        <tr><td class="id">B9 <span class="chip p2">minor</span></td><td>The old reviews as a naming test favour the baseline</td><td>Placement labels and context only</td><td><a href="#data">9</a></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <h3>Also from the review</h3>
+  <ul>
+    <li><strong>Missing, now added:</strong> a check and a gate for the no-attribution rule (F30); a <code>disputes</code> verdict for posts that rebut a claim; measures for topic summaries and glosses; a rule for small clusters; a corpus-level outcome.</li>
+    <li><strong>Deferred on its advice:</strong> the inline endpoint, search by a text query and voting. System 1 answering alone was deferred too, and is back since 13 Dec.</li>
+    <li><strong>Not taken:</strong> a model with tools for diagnosing failed clusters. It is listed as a later experiment; the no-tools rule it runs against is now ours to change.</li>
+    <li><strong>What the reviewer could not check:</strong> the benchmark files themselves, the old reviews in BigQuery, and anything that needs a run: rate limits, refusal rates, real token counts.</li>
+  </ul>
+
+  <!-- 14 -->
+  <h2 id="owner"><span class="n">14</span>What your review changed <span class="chip d13">13 Dec</span></h2>
+  <p>Your seven comments of 13 Dec, each with what was checked and what changed. Two of them corrected a misreading of mine, and one of those also undoes a change made on the reviewer's advice.</p>
+  <div class="wide">
+    <table>
+      <thead><tr><th>Your comment</th><th>What I found and changed</th><th>Where</th></tr></thead>
+      <tbody>
+        <tr><td>The v2 pipeline selects messages by MMR. How will the agent select instead?</td><td>You are right, and the page was wrong: the v2 pipeline passes the MMR pick, and "the 30 nearest" is only what the old code does when run alone. The agent does not replace the pick. Its reading set starts from the same 30 and adds random members beyond the 50 nearest. What is new is what is held back: two random sets of members to test the sentence on, and two sets from outside the cluster</td><td><a href="#baseline">2</a>, <a href="#reading">5</a>, F1</td></tr>
+        <tr><td>Previous runs exist and were verified for precision; use them as baselines</td><td>They are now the baseline on your corpus. One run is on this machine. Their limits are written down: kept clusters only, a review of the selected messages, not blind. The baseline recipe remains for public data</td><td><a href="#baseline">2</a>, <a href="#data">9</a>, F27</td></tr>
+        <tr><td>Why does the agent write to Postgres?</td><td>It does not, and the picture misled: the dashed box was the design page's warehouse, drawn as if the agent fed it. The agent writes parquet files; another service loads them, as in the old system</td><td><a href="#service">3</a></td></tr>
+        <tr><td>Every aspect of the design page can change</td><td>Its rules are now treated as this project's defaults. The changes this spec implies for it are listed below</td><td><a href="#decisions">12</a></td></tr>
+        <tr><td>Can an LLM count sentences well?</td><td>Not reliably, and nothing asks it to. System 1 scores one sentence at a time. If an LLM ever selects, code prints a label before each sentence and the model copies labels; a label that does not exist is discarded and counted</td><td><a href="#deciding">6</a>, F5</td></tr>
+        <tr><td>System 1 means a decision model. Why an LLM for everything, above all for "does this narrative hold for this message"?</td><td>I had read System 1 as a classifier on the run's embeddings, and the reviewer argued against that reading. A decision model answers every closed question first, the message verdict above all; the LLM writes and takes the questions System 1 is unsure of. The benchmark you linked supports this: on closed questions about a text the leading decision models match or beat Haiku 5.5 at a small share of its cost. Not yet known: how they read Ukrainian and Russian, which the pilot measures first</td><td><a href="#deciding">6</a>, <a href="#cost">11</a>, F3 to F5, F14 to F17</td></tr>
+        <tr><td>Give the agent tools such as the internet or a wiki, for context</td><td>Background lookups in a fixed reference source, made by code from checked terms, as a P1 requirement. Open web search is an experiment: its results are untrusted, part of them comes from the outlets being studied, and it can find a benchmark's labels</td><td><a href="#loop">4</a>, F31</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <h3>What this spec would change in the system design</h3>
+  <p>The design page is not edited yet. These are the changes this spec implies for it.</p>
+  <ul>
+    <li><strong>Block 3 is a service called with a manifest,</strong> not a function over tables in memory.</li>
+    <li><strong>The decision component has two kinds of model:</strong> a decision model for closed questions, and an LLM for writing and for the questions the decision model is unsure of.</li>
+    <li><strong>A cluster ends with three outcomes and one status.</strong> <code>needs_review</code> with reasons is a state of its own, and drops are limited to three reasons.</li>
+    <li><strong>The untrusted-text rule is restated.</strong> Message text never chooses an action: a model that reads messages returns a fixed structure, and lookups are made by code from checked terms.</li>
+    <li><strong>Block 4 loads files.</strong> The agent writes parquet and no database; nearest-message search starts in the agent's own process.</li>
+    <li><strong>Validation rests on people and stored runs:</strong> message-level human labels on a locked slice, and the old pipeline's stored runs as the baseline.</li>
+  </ul>
+</main>
+</body>
+</html>
