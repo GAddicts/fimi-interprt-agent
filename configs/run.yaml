@@ -2,6 +2,5 @@
 # Every setting with its default: defaults/run.yaml (generated).
 defaults:
   - defaults/run@_here_
-  - signal: gaussian
   - hydra: default
   - _self_

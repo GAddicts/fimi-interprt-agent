@@ -19,8 +19,8 @@ FAM, CFG, ERR-1, ERR-2, LOG-1, LOG-3, RUN-1 and RUN-2 with the `nuikit` plugin
 
 This project's import layers (ARC-1) are the `layers` of the exhaustive `[[tool.importlinter.contracts]]` in
 `pyproject.toml`, top to bottom; read them there, since they grow with the project. At generation they were
-`cli` > `config` > `signals | stats` > `paths`. Siblings joined by `|` never import each other. A new domain goes
-between `config` and `paths`, as a sibling or in a layer of its own above the domains it imports.
+`cli` > `config` > `paths`. A new domain goes between `config` and `paths`; domains that don't import each other share
+one layer as siblings (`"a | b"`).
 `make check` fails until a new subpackage is placed.
 
 ### LAY-4 MUST

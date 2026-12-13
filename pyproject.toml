@@ -136,7 +136,7 @@ layers = [
     "cli",
     "config",
     "comparison | sampling",
-    "decisions | embedders | signals | stats | stored_runs | index",
+    "decisions | embedders | stored_runs | index",
     "manifests",
     "paths",
 ]

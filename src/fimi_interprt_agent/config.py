@@ -20,7 +20,6 @@ from nuikit.registry import KindConfig
 from fimi_interprt_agent.decisions.base import DeciderConfig, DeciderFactory
 from fimi_interprt_agent.embedders.base import EmbedderConfig, EmbedderFactory
 from fimi_interprt_agent.sampling.sets import SamplingConfig
-from fimi_interprt_agent.signals.base import SignalConfig, SignalFactory
 
 
 class EntryConfig(Schema):
@@ -42,15 +41,6 @@ class EntryConfig(Schema):
 
 class MainConfig(EntryConfig):
     """Entry config of `fimi-interprt-agent-run` (configs/run.yaml)."""
-
-    samples: PositiveInt = 100
-    # SerializeAsAny keeps the kind's own fields in the run's config.yaml.
-    signal: SerializeAsAny[SignalConfig]
-
-    @field_validator("signal", mode="before")
-    @classmethod
-    def _signal_by_kind(cls, data: Mapping[str, Any] | KindConfig) -> KindConfig:
-        return SignalFactory.validate(data)
 
 
 class CompareReadersConfig(EntryConfig):
@@ -110,7 +100,7 @@ class SampleConfig(EntryConfig):
 
 
 GENERATED = (
-    ConfigFile("defaults/run.yaml", MainConfig, groups=("signal",)),
+    ConfigFile("defaults/run.yaml", MainConfig),
     ConfigFile(
         "defaults/compare_readers.yaml", CompareReadersConfig, groups=("decider",)
     ),
