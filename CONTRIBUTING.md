@@ -32,6 +32,11 @@ flowchart TD
         exporting["stored_runs/exporting.py<br/>writes a stored run as a manifest"]:::side
         sets["sampling/families.py, sets.py, figures.py<br/>duplicate families, sample sets, figures"]:::pure
         sreport["sampling/report.py<br/>reads texts, writes samples and figures"]:::side
+        writers["writers/<br/>family: models that write text to a schema"]:::side
+        asking["decisions/asking.py, questions.py<br/>asks many questions, the standard question"]:::side
+        nsteps["naming/steps.py<br/>requests, estimates, pass and confirm rules"]:::pure
+        nloop["naming/loop.py<br/>names one cluster with a writer and a reader"]:::side
+        nreport["naming/report.py<br/>reads prompts, writes narratives and trace"]:::side
         cli --> config
         cli --> paths
         config --> decisions
@@ -52,6 +57,15 @@ flowchart TD
         cli --> manifests
         cli --> sreport --> sets
         sreport --> manifests
+        config --> writers
+        config --> nsteps
+        cli --> writers
+        cli --> nloop --> nsteps --> writers
+        nloop --> asking
+        nloop --> sets
+        nsteps --> asking
+        cli --> nreport --> nsteps
+        creport --> asking
     end
     nuikit["nuikit<br/>config, configgen, registry, errors,<br/>logging, runs, seeding"]:::kit
     project --> nuikit
@@ -70,7 +84,11 @@ and writes. A `decisions` kind is
 effectful (it calls a model), but its request building and reply parsing are pure module functions that the unit
 tests cover. `sampling` splits the same way: `families.py`, `sets.py` and `figures.py` decide from an index and a
 generator, and `report.py` reads the texts and writes the results. Each cluster draws with its own generator, made
-from the seed and a hash of the cluster's id, so clusters drawn in any order get the same sets. An `embedders` kind
+from the seed and a hash of the cluster's id, so clusters drawn in any order get the same sets. `naming` splits the
+same way: `steps.py` builds the writer's requests and decides from the reader's verdicts (Wilson intervals, the pass,
+best-candidate and confirmation rules), and `loop.py` calls the writer and the reader for one cluster, recording each
+call by message id, never by text; `report.py` reads the prompts in `prompts/` and writes the results. A `writers` kind
+is effectful like a `decisions` kind, with its request building and reply parsing in pure module functions. An `embedders` kind
 that loads a model imports its library at the first `embed` call; the `embeddings` extra in `pyproject.toml` holds
 those libraries.
 
@@ -82,8 +100,8 @@ are not published.
 
 ## Import layers
 
-Dependencies point down: `cli` > `config` > `comparison | sampling` >
-`decisions | embedders | stored_runs | index` > `manifests` > `paths`. Siblings joined by `|` never import each other, and any layer may import `nuikit`.
+Dependencies point down: `cli` > `config` > `naming` > `comparison | sampling` >
+`decisions | embedders | stored_runs | index | writers` > `manifests` > `paths`. Siblings joined by `|` never import each other, and any layer may import `nuikit`.
 The import-linter contract in `pyproject.toml` enforces the order. It is exhaustive, so a new subpackage fails
 `make check` until it is placed in `layers`: a domain goes between `config` and `paths`, as a sibling of the domains
 it doesn't import or in a layer above them. A standalone subpackage (a proxy, a client) also gets a `forbidden`
@@ -106,16 +124,20 @@ sequenceDiagram
 configs/                  Hydra YAML; generated files say so in their first line
   run.yaml                entry config of fimi-interprt-agent-run: picks groups, holds this repo's choices
   compare_readers.yaml    entry config of fimi-interprt-agent-compare-readers
+  name_clusters.yaml      entry config of fimi-interprt-agent-name-clusters
   defaults/<command>.yaml every setting of a command's schema with its default (generated)
   decider/<kind>.yaml     each decider kind with its defaults, selected by decider=<kind> (generated)
   embedder/<kind>.yaml    each embedder kind with its defaults, selected by embedder=<kind> (generated)
+  writer/<kind>.yaml      each writer kind with its defaults, selected by writer=<kind> (generated); haiku.yaml is a preset
   import_stored_run.yaml, sample.yaml  entry configs of the two commands of the same names
   hydra/default.yaml      a run gets no Hydra files; the app writes runs/
 src/fimi_interprt_agent/
   cli/                    one module per console script: the composition roots
   config.py               entry config schemas + GENERATED (files `make configs` writes)
   stored_runs/            stored run of the old pipeline: model.py holds the records, loading.py reads the parquet tables, selection.py chooses the messages to export, exporting.py writes them as a manifest
-  decisions/              family: deciders that answer a closed question about a text (constant, systemone, anthropic)
+  decisions/              family: deciders that answer a closed question about a text (constant, systemone, anthropic); asking.py asks many at once, questions.py holds the standard questions
+  writers/                family: models that write text to a JSON schema (scripted, anthropic)
+  naming/                 name clusters: steps.py builds requests and decides, loop.py names one cluster, report.py writes
   comparison/             compare readers: questions.py builds items, agreement.py compares, report.py asks and writes
   manifests/              manifest of a clustering run: schema.py is the format, loading.py reads, writes and fingerprints it
   index/                  nearest-message search: search.py is pure numpy, loading.py builds the index from a manifest
@@ -128,6 +150,7 @@ tests/                    mirrors src/ module by module
 scripts/                  exploratory or one-time runnables, never imported; rerun ones become cli/ commands
 notebooks/                exploration only, outputs stripped; reference/ for third-party notebooks
 .claude/                  settings.json enables the plugins; rules/ holds the template's rules
+prompts/                  system prompts of the naming steps (name, revise, second_claim); product content, not Python
 docs/                     product spec and its HTML page
 runs/ data/               gitignored
 ```
@@ -172,6 +195,7 @@ so they see every family even before any code uses it.
 |---|---|---|
 | a family | `src/fimi_interprt_agent/<family>/base.py` + `items/` | place it in the import-linter `layers`; `make configs` |
 | a decider | `src/fimi_interprt_agent/decisions/items/<kind>.py` | `make configs`; select it with `decider=<kind>` |
+| a writer | `src/fimi_interprt_agent/writers/items/<kind>.py` | `make configs`; select it with `writer=<kind>` |
 | an embedder | `src/fimi_interprt_agent/embedders/items/<kind>.py`; a Hugging Face model takes a commit sha as revision (RUN-3) | `make configs`; select it with `embedder=<kind>` |
 | an item | `src/fimi_interprt_agent/<family>/items/<kind>.py` | `make configs` |
 | an entry config | a schema in `config.py` listed in `GENERATED` as `defaults/<command>.yaml`, and `configs/<command>.yaml` composing it | a `cli/<command>.py` and a console script |

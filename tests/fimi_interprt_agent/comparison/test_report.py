@@ -8,7 +8,7 @@ from attrs import define
 from nuikit.errors import DataError
 
 from fimi_interprt_agent.comparison import agreement, report
-from fimi_interprt_agent.comparison.questions import Item, states_question
+from fimi_interprt_agent.comparison.questions import Item
 from fimi_interprt_agent.decisions.base import (
     Decider,
     DeciderConfig,
@@ -17,6 +17,7 @@ from fimi_interprt_agent.decisions.base import (
     DecisionRefused,
     Question,
 )
+from fimi_interprt_agent.decisions.questions import states_question
 
 
 @define

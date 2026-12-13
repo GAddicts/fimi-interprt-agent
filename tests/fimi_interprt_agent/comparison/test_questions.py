@@ -97,13 +97,6 @@ def test_items_run_by_cluster_number_with_members_first():
     assert keys == sorted(keys)
 
 
-def test_question_quotes_narrative_and_offers_three_answers():
-    question = questions.states_question("the claim")
-
-    assert '"the claim"' in question.instructions
-    assert list(question.answers) == ["states", "disputes", "unrelated"]
-
-
 def test_translated_choice_judges_and_skips_by_the_translated_text():
     run = _run()
     translated = {

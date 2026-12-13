@@ -19,7 +19,9 @@ from nuikit.registry import KindConfig
 
 from fimi_interprt_agent.decisions.base import DeciderConfig, DeciderFactory
 from fimi_interprt_agent.embedders.base import EmbedderConfig, EmbedderFactory
+from fimi_interprt_agent.naming.steps import NamingConfig
 from fimi_interprt_agent.sampling.sets import SamplingConfig
+from fimi_interprt_agent.writers.base import WriterConfig, WriterFactory
 
 
 class EntryConfig(Schema):
@@ -99,6 +101,35 @@ class SampleConfig(EntryConfig):
     sampling: SamplingConfig = SamplingConfig()
 
 
+class NameClustersConfig(EntryConfig):
+    """Entry config of `fimi-interprt-agent-name-clusters`."""
+
+    manifest: Path
+    root: Path | None = Field(
+        default=None,
+        description="folder the manifest's files must lie in; null: the project root",
+    )
+    sampling: SamplingConfig = SamplingConfig()
+    naming: NamingConfig = NamingConfig()
+    concurrency: PositiveInt = Field(default=8, description="reader calls at once")
+    limit_clusters: PositiveInt | None = Field(
+        default=None, description="name only the first N clusters by id; null: all"
+    )
+    # SerializeAsAny keeps the kind's own fields in the run's config.yaml.
+    decider: SerializeAsAny[DeciderConfig]
+    writer: SerializeAsAny[WriterConfig]
+
+    @field_validator("decider", mode="before")
+    @classmethod
+    def _decider_by_kind(cls, data: Mapping[str, Any] | KindConfig) -> KindConfig:
+        return DeciderFactory.validate(data)
+
+    @field_validator("writer", mode="before")
+    @classmethod
+    def _writer_by_kind(cls, data: Mapping[str, Any] | KindConfig) -> KindConfig:
+        return WriterFactory.validate(data)
+
+
 GENERATED = (
     ConfigFile("defaults/run.yaml", MainConfig),
     ConfigFile(
@@ -110,4 +141,9 @@ GENERATED = (
         groups=("embedder",),
     ),
     ConfigFile("defaults/sample.yaml", SampleConfig),
+    ConfigFile(
+        "defaults/name_clusters.yaml",
+        NameClustersConfig,
+        groups=("decider", "writer"),
+    ),
 )

@@ -6,6 +6,7 @@ import numpy as np
 from attrs import frozen
 
 from fimi_interprt_agent.decisions.base import Question
+from fimi_interprt_agent.decisions.questions import states_question
 from fimi_interprt_agent.stored_runs.model import Cluster, Message, StoredRun
 
 type Origin = Literal["member", "outside"]
@@ -21,19 +22,6 @@ class Item:
     origin: Origin
     state: str
     question: Question
-
-
-def states_question(narrative: str) -> Question:
-    """Return the question whether a text states `narrative`."""
-    return Question(
-        name="states",
-        instructions=f'Does the text state this narrative: "{narrative}"?',
-        answers={
-            "states": "the text asserts the claim or passes it on without disputing it",
-            "disputes": "the text denies or debunks the claim",
-            "unrelated": "the text does neither",
-        },
-    )
 
 
 def build(

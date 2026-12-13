@@ -1,9 +1,7 @@
 """Ask a decider every item, and write and read a run's verdicts and agreement."""
 
 import json
-import time
 from collections.abc import Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -17,11 +15,8 @@ from fimi_interprt_agent.comparison import verdicts
 from fimi_interprt_agent.comparison.agreement import Comparison, Summary
 from fimi_interprt_agent.comparison.questions import Item
 from fimi_interprt_agent.comparison.verdicts import Verdict
-from fimi_interprt_agent.decisions.base import (
-    Decider,
-    DecisionFailed,
-    DecisionRefused,
-)
+from fimi_interprt_agent.decisions import asking
+from fimi_interprt_agent.decisions.base import Decider
 
 _VERDICTS_FILE = "verdicts.parquet"
 _AGREEMENT_FILE = "agreement.json"
@@ -31,25 +26,21 @@ def ask(
     decider: Decider[Any], items: Sequence[Item], *, concurrency: int
 ) -> list[Verdict]:
     """Ask `decider` every item on `concurrency` threads; verdicts keep item order."""
+    answers = asking.ask_all(
+        decider,
+        [(item.state, item.question) for item in items],
+        concurrency=concurrency,
+    )
+    return [_verdict(item, answer) for item, answer in zip(items, answers, strict=True)]
 
-    def one(item: Item) -> Verdict:
-        start = time.perf_counter()
-        try:
-            decision = decider.decide(item.state, item.question)
-        except DecisionRefused as err:
-            elapsed_s = time.perf_counter() - start
-            return verdicts.unanswered(
-                item, status="refused", detail=err.category, elapsed_s=elapsed_s
-            )
-        except DecisionFailed as err:
-            elapsed_s = time.perf_counter() - start
-            return verdicts.unanswered(
-                item, status="failed", detail=err.reason, elapsed_s=elapsed_s
-            )
-        return verdicts.answered(item, decision, elapsed_s=time.perf_counter() - start)
 
-    with ThreadPoolExecutor(max_workers=concurrency) as pool:
-        return list(pool.map(one, items))
+def _verdict(item: Item, answer: asking.Answer) -> Verdict:
+    if answer.decision is not None:
+        return verdicts.answered(item, answer.decision, elapsed_s=answer.elapsed_s)
+    status = "refused" if answer.status == "refused" else "failed"
+    return verdicts.unanswered(
+        item, status=status, detail=answer.detail, elapsed_s=answer.elapsed_s
+    )
 
 
 def write(

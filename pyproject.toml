@@ -26,6 +26,7 @@ fimi-interprt-agent-configs = "fimi_interprt_agent.cli.configs:main"
 fimi-interprt-agent-compare-readers = "fimi_interprt_agent.cli.compare_readers:main"
 fimi-interprt-agent-import-stored-run = "fimi_interprt_agent.cli.import_stored_run:main"
 fimi-interprt-agent-sample = "fimi_interprt_agent.cli.sample:main"
+fimi-interprt-agent-name-clusters = "fimi_interprt_agent.cli.name_clusters:main"
 
 [project.optional-dependencies]
 # The `sentence_transformers` embedder; the `hashing` one needs none of it.
@@ -135,8 +136,9 @@ containers = ["fimi_interprt_agent"]
 layers = [
     "cli",
     "config",
+    "naming",
     "comparison | sampling",
-    "decisions | embedders | stored_runs | index",
+    "decisions | embedders | stored_runs | index | writers",
     "manifests",
     "paths",
 ]

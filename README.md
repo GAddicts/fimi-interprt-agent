@@ -31,9 +31,10 @@ to release tags. A cloud session loads no plugins; there AGENTS.md sends Claude 
 1. Import a stored run: `uv run fimi-interprt-agent-import-stored-run stored_run_dir=<db> run_name=stored_run`.
 2. Sample each cluster's sets: `uv run fimi-interprt-agent-sample`, which reads that run's manifest.
 3. Compare readers: `uv run fimi-interprt-agent-compare-readers stored_run_dir=<db> run_name=<name>`.
-4. Every command takes overrides Hydra-style, such as `seed=1`, and writes `runs/<run_name>/`: the resolved
+4. Name clusters: `uv run fimi-interprt-agent-name-clusters writer=haiku decider=systemone decider.model=<model>`.
+5. Every command takes overrides Hydra-style, such as `seed=1`, and writes `runs/<run_name>/`: the resolved
    `config.yaml` (secrets masked), `run.json` (git SHA, dirty flag, argv, start time) and the command's outputs.
-5. Before committing: `make check`.
+6. Before committing: `make check`.
 
 A sweep needs a run name that differs for each job:
 `uv run fimi-interprt-agent-run -m seed=1,2,3 'run_name=sweep_${hydra:job.num}'`.
@@ -46,6 +47,7 @@ A sweep needs a run name that differs for each job:
 | `uv run fimi-interprt-agent-compare-readers stored_run_dir=<db> run_name=<name>` | ask one decider (`decider=constant\|systemone\|haiku`; `text=translated` shows it the translation) whether sampled messages of a stored run state their cluster's narrative; writes `verdicts.parquet` and `agreement.json`, compared with each earlier run in `'against=[<name>]'` |
 | `uv run fimi-interprt-agent-import-stored-run stored_run_dir=<db> run_name=stored_run` | write a stored run as a manifest with `messages.parquet`, `clusters.parquet` and `embeddings.npz`; `embedder=hashing` (default, free) or `embedder=sentence_transformers` (needs `uv sync --extra embeddings`; downloads the pinned model) or `embedder=openai` (an OpenAI-compatible server; `embedder.model` and `embedder.revision` have no default), `text=translated` embeds the translations |
 | `uv run fimi-interprt-agent-sample manifest=<manifest.json>` | draw each cluster's reading, revise, confirm, near and far sets (`sampling.*` settings); writes `samples.parquet` and `sampling.json`. The default manifest is the one `run_name=stored_run` above writes |
+| `uv run fimi-interprt-agent-name-clusters manifest=<manifest.json>` | write one sentence per cluster with a writer (`writer=scripted` default and free, `writer=haiku` pays), test, revise and confirm it with a reader (`decider=...`), and look for a second claim (`naming.*` settings; `limit_clusters=N` for a trial); writes `narratives.parquet`, `trace.jsonl` (message ids, never texts) and `summary.json`. The prompts are `prompts/*.md` |
 | `uv run fimi-interprt-agent-configs` | regenerate `configs/` from the config schemas (`--check` only reports) |
 | `make help` | list every make target |
 
@@ -53,8 +55,8 @@ A sweep needs a run name that differs for each job:
 
 `configs/defaults/<command>.yaml` lists every setting of a command with its default, commented where the options or
 meaning are not obvious. It is generated from the schemas in `src/fimi_interprt_agent/config.py`, so it is never
-edited. Each command has its own entry config in `configs/`: `run.yaml`, `import_stored_run.yaml`, `sample.yaml` and
-`compare_readers.yaml`.
+edited. Each command has its own entry config in `configs/`: `run.yaml`, `import_stored_run.yaml`, `sample.yaml`,
+`compare_readers.yaml` and `name_clusters.yaml`.
 To change a value:
 
 | for | edit |
@@ -68,4 +70,5 @@ Secrets go in `.env`, never on the command line, reach configs as `${oc.env:NAME
 `SecretStr | None = None` in the schema: only those fields are masked in a run's `config.yaml` and in the command
 line that `run.json` records.
 The Claude key is `LLM_API_KEY` in `.env`: `decider=haiku` (`configs/decider/haiku.yaml`) composes the `anthropic`
-decider and reads it into `api_key`, which a run's `config.yaml` masks.
+decider and reads it into `api_key`, which a run's `config.yaml` masks; `writer=haiku` (`configs/writer/haiku.yaml`)
+does the same for the `anthropic` writer.
