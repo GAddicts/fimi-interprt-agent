@@ -189,7 +189,7 @@ figcaption { font-size: 0.88rem; color: var(--muted); max-width: 46rem; }
 </head>
 <body>
 <main>
-  <p class="kicker">Requirements and evaluation plan · draft for review · revised 13 Dec 2026</p>
+  <p class="kicker">Requirements and evaluation plan · draft for review · revised 14 Dec 2026</p>
   <h1>FIMI interpretation agent</h1>
   <p class="lede">The agent takes the clusters that topikit finds and turns each one into a named narrative with a place in the taxonomy, a summary and quoted evidence. This page shows what it will do, what it must guarantee and how each output will be measured. Nothing here is built yet.</p>
   <p class="meta">It is block 3, Interpretation, of the <a href="https://claude.ai/artifact/9Ai7YMC4GhPJ5RFzVFcgEU">FIMI system design</a>. The text version of this page is <code>docs/spec.md</code> in the repository, and that file is the one that gets updated after review.</p>
@@ -221,7 +221,7 @@ figcaption { font-size: 0.88rem; color: var(--muted); max-width: 46rem; }
     <a href="#data"><i>9</i><b>Evaluation data</b><span>stored runs, public benchmarks, people</span></a>
     <a href="#gates"><i>10</i><b>Gates and experiments</b><span>what counts as good enough</span></a>
     <a href="#cost"><i>11</i><b>Cost</b><span>a pilot before any estimate</span></a>
-    <a href="#decisions"><i>12</i><b>Decisions</b><span>eighteen made, six proposed, six open</span></a>
+    <a href="#decisions"><i>12</i><b>Decisions</b><span>twenty made, six proposed, six open</span></a>
     <a href="#review"><i>13</i><b>What the review changed</b><span>every finding and its fix</span></a>
     <a href="#owner"><i>14</i><b>What your review changed</b><span>seven comments, 13 Dec</span></a>
   </nav>
@@ -1076,6 +1076,8 @@ figcaption { font-size: 0.88rem; color: var(--muted); max-width: 46rem; }
         <tr><td class="id">16</td><td><b>Reviews</b></td><td>The review table holds the clusters a person kept after filtering, so the old pipeline's precision on reviewed Ukraine runs is 85%. That is the number to beat</td><td><span class="chip decided">decided</span></td></tr>
         <tr><td class="id">17</td><td><b>Scope</b></td><td>Ukraine only in the first version; Moldova waits</td><td><span class="chip decided">decided</span></td></tr>
         <tr><td class="id">18</td><td><b>Query jobs</b></td><td>Billed to <code>prj-d-streaming-d0q0</code>; about $0.16 of the $5 spent so far</td><td><span class="chip decided">decided</span></td></tr>
+        <tr><td class="id">19</td><td><b>Embeddings in production</b></td><td>Decided 14 Dec: topikit embeds with Jina v5 served by vLLM, and the agent reads those vectors through the manifest. For stored runs the importer will call the same server so its vectors match</td><td><span class="chip decided">decided</span></td></tr>
+        <tr><td class="id">20</td><td><b>Serving decision models</b></td><td>Decided 14 Dec: vLLM in Docker on your GPU machine, with the image pinned by digest, the model by commit, and the port on loopback only</td><td><span class="chip decided">decided</span></td></tr>
       </tbody>
     </table>
   </div>

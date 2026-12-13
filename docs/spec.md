@@ -661,6 +661,15 @@ Decided on 13 Dec 2026, in the owner's review:
 11. **A non-commercial licence is acceptable** for the embedding model.
 12. **Query jobs are billed to `prj-d-streaming-d0q0`.** Spent by the end of 13 Dec: about $0.16 of the $5.
 
+Decided on 14 Dec 2026:
+
+1. **topikit will embed with Jina v5 served by vLLM.** In production the agent embeds nothing: it reads those
+   vectors through the manifest. For stored runs of the old pipeline the importer gets an embedder that calls the
+   same server (`/v1/embeddings`), so that its vectors are topikit's; until topikit's setup exists it loads the
+   model with sentence-transformers. The model is an encoder (built on EuroBERT), not a causal model.
+2. **Decision models are served with vLLM in Docker** on the owner's GPU machine: the image pinned by digest, the
+   model by commit, the port on loopback only (`scripts/serve_decision_model.sh`).
+
 Proposed and not yet confirmed:
 
 1. A cluster that fails its test goes to review and is not dropped (F8, F29).
