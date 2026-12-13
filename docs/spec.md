@@ -90,8 +90,9 @@ Three gaps matter here:
 
 1. **No stable message id.** Rows are identified by position, and `top_docs` holds texts, not ids. Evidence by id
    needs an id.
-2. **The fine clusters carry no topic.** The two-stage recipe classifies the coarse clusters only, and a fine
-   cluster can hold messages from coarse clusters with different categories.
+2. **No cluster carries a topic.** The two-stage recipe, whose first pass labels clusters and removes off-topic
+   ones, is not used: the owner reports it does not work (14 Dec). The one-stage recipe does no cleaning, so
+   clusters about local news, weather or sport reach the agent.
 3. **A run has no single description of where its parts are.** Paths are absolute, the messages file sits outside
    the run, arrays cover row subsets, and nothing says which run a cluster id belongs to.
 
@@ -179,7 +180,7 @@ P0 is required for the first version, P1 is wanted in it, P2 is later.
 | F1 | **Sample by id.** Group near-identical texts into duplicate families first, and split by family. Two sets are held back at random before anything is read: a revise set and a confirm set that no naming call sees. The reading set is picked from the rest by the rule the old pipeline and topikit already use (MMR: 30 messages chosen for diversity among the 50 nearest the centroid), plus a random draw of members beyond those 50. From outside: a near set (the nearest non-members) and a far set (members of other clusters within a fixed band of similarity). Set sizes grow with the cluster; in a cluster of a few dozen messages about half is read and half held back. A cluster too small for three sets gets a reading set and one test set, with no revision. | P0 |
 | F2 | **Name.** One narrative sentence in English: active voice, 5 to 15 words, a claim and not an observation about the claim, official titles only when the messages state them. It never says who spreads the claim. | P0 |
 | F3 | **Test the name.** The reader gives each message of the revise set and the far set one verdict: `states`, `disputes` or `unrelated`, or `unsure` when neither system is confident. The reader is the decision component: System 1 answers, and the messages it is unsure of go to System 2 (F15 to F17). The sentence passes when coverage (share of members that state it) and specificity (share of far messages that do not) both clear their thresholds. On failure the reviser receives the members the reader rejected and the far messages it accepted, at most a set number of times; the best candidate by both numbers is kept. Coverage is then measured once on the confirm set. That number is the one stored, and the lower bound of its interval is what the threshold is compared with. | P0 |
-| F4 | **Place.** The decision component assigns topic and subtopic, or `OTHER`, or answers `unsure`. System 1 scores the topics and then the subtopics of the leading topic, from the narrative sentence and a few member messages, with the taxonomy's definitions as the descriptions of the answers. Below its cutoff the question goes to System 2, and System 2 confirms every `OTHER`. Code checks that the ids exist and that the subtopic belongs to the topic. Code also counts the members' coarse-pass categories and records whether the decision agrees with the largest; the model is not shown them. | P0 |
+| F4 | **Place.** The decision component assigns topic and subtopic, or `OTHER`, or answers `unsure`. System 1 scores the topics and then the subtopics of the leading topic, from the narrative sentence and a few member messages, with the taxonomy's definitions as the descriptions of the answers. Below its cutoff the question goes to System 2, and System 2 confirms every `OTHER`. Code checks that the ids exist and that the subtopic belongs to the topic. The taxonomy's noise categories are answers of the same question: topikit does no cleaning, so this step is where off-topic clusters leave. | P0 |
 | F5 | **Select evidence by sentence.** Code splits each message into sentences. System 1 scores each sentence of the members that state the narrative: does this sentence, read alone, state it. Code takes the highest-scoring sentences from distinct texts and builds each quote and its offsets from the message, so a quote is verbatim and made of whole sentences by construction. Where an LLM selects instead, no model counts anything: code prints a label such as `[m12.s3]` before every sentence and the model returns labels. A label that does not exist is discarded and counted. | P0 |
 | F6 | **Require evidence.** A narrative needs at least 2 quotes from 2 distinct texts. With fewer it goes to review as `thin_evidence`. A cluster that is one text posted by many sources is kept and marked `single_text` with the number of sources. | P0 |
 | F7 | **Summarise from evidence.** At most 200 words, English, written from the selected quotes only. Counts, dates and source numbers are computed by code and passed in. | P0 |
@@ -706,6 +707,8 @@ Decided on 14 Dec 2026:
    translated (measurements below, section 7).
 6. **topikit is run on the GPU machine with Jina v5 clustering embeddings** to judge the agent on the clusters it
    will really receive.
+7. **topikit's two-stage recipe is not used;** the owner reports it does not work. The agent gets one-stage
+   clusters, and removing off-topic ones is its own placement step (`OTHER` and the noise categories, F4).
 
 Proposed and not yet confirmed:
 
