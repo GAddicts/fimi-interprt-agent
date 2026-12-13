@@ -2,13 +2,15 @@
 
 import hashlib
 import math
+import re
 import statistics
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
+import numpy as np
 from attrs import frozen
-from pydantic import Field, NonNegativeInt, PositiveInt
+from pydantic import Field, NonNegativeInt, PositiveInt, model_validator
 
 from nuikit.config import Schema
 
@@ -80,6 +82,33 @@ class NamingConfig(Schema):
     max_calls_per_cluster: PositiveInt = Field(
         default=400, description="writer and reader calls together"
     )
+    min_words: PositiveInt = 5
+    max_words: PositiveInt = 15
+    length_retries: NonNegativeInt = Field(
+        default=2,
+        description=(
+            "per sentence written; the last one is kept even when still off length"
+        ),
+    )
+    max_revise_members: PositiveInt = Field(
+        default=30,
+        description="more rejected members: a random sample of this many is shown",
+    )
+    max_revise_outside: PositiveInt = Field(
+        default=12,
+        description=(
+            "more accepted far-set messages: a random sample of this many is shown"
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _words_in_order(self) -> Self:
+        if self.min_words > self.max_words:
+            raise ValueError(
+                f"min_words {self.min_words} is above max_words {self.max_words}; "
+                "lower naming.min_words or raise naming.max_words"
+            )
+        return self
 
 
 @frozen
@@ -92,12 +121,29 @@ class Prompt:
 
 
 @frozen
+class Phrase:
+    """One line of the attribution phrase list, as written, and what it matches."""
+
+    line: str
+    pattern: re.Pattern[str]
+
+
+@frozen
+class AttributionMatch:
+    """The phrase a sentence matched and the wording of the sentence it matched."""
+
+    phrase: Phrase
+    wording: str
+
+
+@frozen
 class Prompts:
-    """The system prompts of the three writing steps."""
+    """The system prompts of the three writing steps and the attribution phrases."""
 
     name: Prompt
     revise: Prompt
     second_claim: Prompt
+    attribution: tuple[Phrase, ...]
 
 
 @frozen
@@ -129,19 +175,57 @@ def revise_request(
     prompt: Prompt,
     narrative: str,
     *,
+    covered: Estimate,
+    specific: Estimate,
+    settings: NamingConfig,
     rejected: Sequence[str],
     accepted: Sequence[str],
 ) -> WriteRequest:
-    """Return the request that revises `narrative`.
+    """Return the request that revises `narrative`, saying which test it failed.
 
     `rejected` are member texts a reader judged not to state it, `accepted` outside
-    texts a reader judged to state it.
+    texts a reader judged to state it; an empty group is left out.
     """
-    user = (
-        f"Current sentence: {narrative}\n\n"
-        f"{_tagged('member', rejected)}\n\n{_tagged('outside', accepted)}"
-    )
+    lines = [f"Current sentence: {narrative}", ""]
+    if _below(covered, settings.coverage_threshold):
+        lines.append(
+            "Coverage is too low: "
+            + _stated(covered, "held-back member messages", inverted=False)
+            + f"; at least {_percent(settings.coverage_threshold)} must."
+        )
+    if _below(specific, settings.specificity_threshold):
+        lines.append(
+            "Specificity is too low: "
+            + _stated(specific, "outside messages", inverted=True)
+            + f"; at most {_percent(1 - settings.specificity_threshold)} may."
+        )
+    groups = [
+        _tagged(tag, texts)
+        for tag, texts in (("member", rejected), ("outside", accepted))
+        if texts
+    ]
+    user = "\n".join(lines) + "".join(f"\n\n{group}" for group in groups)
     return WriteRequest(system=prompt.text, user=user, schema=_NARRATIVE_SCHEMA)
+
+
+def _below(estimate: Estimate, threshold: float) -> bool:
+    return estimate.share is None or estimate.share < threshold
+
+
+def _stated(estimate: Estimate, what: str, *, inverted: bool) -> str:
+    """Return how many of `what` state the sentence.
+
+    `inverted` marks a specificity, the share of messages that do not state it.
+    """
+    if estimate.share is None:
+        return f"no verdict on the {what} was answered"
+    share = 1 - estimate.share if inverted else estimate.share
+    hits = round(share * estimate.count)
+    return f"{hits} of {estimate.count} {what} ({_percent(share)}) state the sentence"
+
+
+def _percent(share: float) -> str:
+    return f"{share:.0%}"
 
 
 def second_claim_request(
@@ -152,10 +236,53 @@ def second_claim_request(
     return WriteRequest(system=prompt.text, user=user, schema=_NARRATIVE_SCHEMA)
 
 
+def length_retry_request(
+    request: WriteRequest, narrative: str, *, words: int, settings: NamingConfig
+) -> WriteRequest:
+    """Return `request` again with the sentence it got and that sentence's length."""
+    note = (
+        f'Your previous sentence was: "{narrative}"\n'
+        f"It has {words} words; the sentence must have {settings.min_words} to "
+        f"{settings.max_words} words. Write it again within that length, stating "
+        "one claim."
+    )
+    return _again(request, note)
+
+
+def attribution_retry_request(
+    request: WriteRequest, narrative: str, match: AttributionMatch
+) -> WriteRequest:
+    """Return `request` again with the sentence it got and the attribution it holds."""
+    note = (
+        f'Your previous sentence was: "{narrative}"\n'
+        f'It contains "{match.wording}", which says who spreads the claim or frames '
+        "it. Never say who spreads the claim or who is behind it, and add no framing "
+        "such as propaganda or disinformation: state the claim itself. Write it "
+        "again without that wording."
+    )
+    return _again(request, note)
+
+
+def _again(request: WriteRequest, note: str) -> WriteRequest:
+    return WriteRequest(
+        system=request.system, user=f"{request.user}\n\n{note}", schema=request.schema
+    )
+
+
 def _tagged(tag: str, texts: Sequence[str]) -> str:
     return "\n".join(
         f'<{tag} n="{n}">\n{text}\n</{tag}>' for n, text in enumerate(texts, start=1)
     )
+
+
+def capped(
+    message_ids: Sequence[str], *, cap: int, rng: np.random.Generator
+) -> list[str]:
+    """Return `message_ids`, or a random `cap` of them in their order when more."""
+    if len(message_ids) <= cap:
+        return list(message_ids)
+    chosen: list[int] = rng.choice(len(message_ids), size=cap, replace=False).tolist()
+    return [message_ids[i] for i in sorted(chosen)]
 
 
 def narrative_of(written: Written) -> str:
@@ -168,6 +295,60 @@ def narrative_of(written: Written) -> str:
     if not isinstance(value, str) or not value.strip():
         raise WriteFailed("the reply has no sentence under `narrative`")
     return value.strip()
+
+
+def count_words(sentence: str) -> int:
+    """Return the number of whitespace-separated tokens that hold a letter or digit.
+
+    A hyphenated word counts once; a lone dash or other punctuation counts not at all.
+    """
+    return sum(any(c.isalnum() for c in token) for token in sentence.split())
+
+
+def length_ok(words: int, *, settings: NamingConfig) -> bool:
+    """Return whether `words` is within `min_words`..`max_words`."""
+    return settings.min_words <= words <= settings.max_words
+
+
+def parse_phrases(text: str) -> tuple[Phrase, ...]:
+    """Return the phrases of a phrase list, one per line.
+
+    A line is a case-insensitive substring, or after `re:` a case-insensitive regular
+    expression; `#` starts a comment and blank lines are skipped.
+
+    Raises:
+        ValueError: A `re:` line is not a valid regular expression.
+    """
+    phrases = []
+    for number, raw in enumerate(text.splitlines(), start=1):
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("re:"):
+            try:
+                pattern = re.compile(line.removeprefix("re:").strip(), re.IGNORECASE)
+            except re.error as err:
+                raise ValueError(
+                    f"line {number} is no regular expression: {err}"
+                ) from err
+        else:
+            pattern = re.compile(re.escape(line), re.IGNORECASE)
+        phrases.append(Phrase(line=line, pattern=pattern))
+    return tuple(phrases)
+
+
+def attribution(sentence: str, phrases: Sequence[Phrase]) -> AttributionMatch | None:
+    """Return the first phrase that `sentence` matches, or None when none does.
+
+    A phrase list cannot tell attribution from a sentence whose subject is the actor
+    itself: "Pro-Kremlin channels lost half their audience" is flagged too. That is
+    accepted for now; the judge of spec F30 is the half that can tell them apart.
+    """
+    for phrase in phrases:
+        found = phrase.pattern.search(sentence)
+        if found is not None:
+            return AttributionMatch(phrase=phrase, wording=found.group(0))
+    return None
 
 
 def wilson(hits: int, count: int) -> Estimate:
@@ -257,6 +438,7 @@ def second_claim_due(
 
 
 type Step = Literal["name", "test", "revise", "confirm", "second_claim", "second_test"]
+type Retry = Literal["length", "attribution"]
 
 
 @frozen
@@ -266,7 +448,9 @@ class TraceRecord:
     A write has `prompt_version` and its sentence in `narrative`; a reading has the
     sentence judged in `narrative` and the verdict in `answer` and `probabilities`.
     `status` is `answered`, `refused` or `failed`; `detail` holds the refusal
-    category or failure reason. `candidate` counts the sentences written so far.
+    category or failure reason. `candidate` counts the sentences written so far;
+    `retry` says why a write asked again for its step's sentence, and is None for a
+    first write and for a reading.
     """
 
     step: Step
@@ -282,6 +466,7 @@ class TraceRecord:
     input_tokens: int
     output_tokens: int
     elapsed_s: float
+    retry: Retry | None = None
 
     @property
     def is_write(self) -> bool:
@@ -289,11 +474,41 @@ class TraceRecord:
 
 
 @frozen
+class SentenceCheck:
+    """What the code checks of the sentences a cluster keeps.
+
+    `words` counts the first sentence's words; `length_ok` and `attribution_pattern`
+    cover the second sentence too, and the pattern is the first phrase line matched.
+    """
+
+    words: int
+    length_ok: bool
+    attribution_pattern: str | None
+
+
+def check_sentences(
+    sentences: Sequence[str], *, phrases: Sequence[Phrase], settings: NamingConfig
+) -> SentenceCheck:
+    """Return the length and attribution checks of `sentences`, the first one named."""
+    matches = [attribution(sentence, phrases) for sentence in sentences]
+    flagged = [match.phrase.line for match in matches if match is not None]
+    return SentenceCheck(
+        words=count_words(sentences[0]),
+        length_ok=all(
+            length_ok(count_words(sentence), settings=settings)
+            for sentence in sentences
+        ),
+        attribution_pattern=flagged[0] if flagged else None,
+    )
+
+
+@frozen
 class ClusterResult:
     """How one cluster was named.
 
     `coverage` is on the confirm set and None unless the cluster reached
-    confirmation; `specificity` is the kept sentence's on the far set.
+    confirmation; `specificity` is the kept sentence's on the far set; `check` is
+    None without a sentence.
     """
 
     cluster_id: str
@@ -305,6 +520,7 @@ class ClusterResult:
     specificity: Estimate | None
     dispute_share: float | None
     revisions: int
+    check: SentenceCheck | None
     trace: tuple[TraceRecord, ...]
 
     @property
@@ -324,12 +540,16 @@ class ClusterResult:
 class Summary:
     """What a naming run found over its clusters.
 
-    The medians are over the clusters that reached confirmation.
+    The coverage and specificity medians are over the clusters that reached
+    confirmation; `median_words` and the two check counts over those with a sentence.
     """
 
     clusters: Mapping[str, int]
     median_coverage: float | None
     median_specificity: float | None
+    median_words: float | None
+    length_failed: int
+    attribution_flagged: int
     model_calls: int
     writer_calls: int
     reader_calls: int
@@ -342,12 +562,18 @@ def summarise(results: Sequence[ClusterResult]) -> Summary:
     """Return the run's figures over `results`."""
     counted = Counter(result.outcome for result in results)
     reached = [result for result in results if result.coverage is not None]
+    checks = [result.check for result in results if result.check is not None]
     records = [record for result in results for record in result.trace]
     writes = sum(record.is_write for record in records)
     return Summary(
         clusters={outcome: counted[outcome] for outcome in _OUTCOMES},
         median_coverage=_median(r.coverage for r in reached),
         median_specificity=_median(r.specificity for r in reached),
+        median_words=_median_of([check.words for check in checks]),
+        length_failed=sum(not check.length_ok for check in checks),
+        attribution_flagged=sum(
+            check.attribution_pattern is not None for check in checks
+        ),
         model_calls=len(records),
         writer_calls=writes,
         reader_calls=len(records) - writes,
@@ -360,5 +586,10 @@ def summarise(results: Sequence[ClusterResult]) -> Summary:
 
 
 def _median(estimates: Iterable[Estimate | None]) -> float | None:
-    shares = [e.share for e in estimates if e is not None and e.share is not None]
-    return statistics.median(shares) if shares else None
+    return _median_of(
+        [e.share for e in estimates if e is not None and e.share is not None]
+    )
+
+
+def _median_of(values: Sequence[float]) -> float | None:
+    return statistics.median(values) if values else None

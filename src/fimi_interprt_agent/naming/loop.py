@@ -19,6 +19,7 @@ from fimi_interprt_agent.naming.steps import (
     Outcome,
     Prompt,
     Prompts,
+    Retry,
     Step,
     TraceRecord,
 )
@@ -105,7 +106,7 @@ class _Run:
 
     def name(self, rng: np.random.Generator) -> ClusterResult:
         reading = self.sets.reading
-        first = self._write(
+        first = self._write_checked(
             "name",
             steps.name_request(self.prompts.name, self._texts(reading)),
             self.prompts.name,
@@ -114,7 +115,7 @@ class _Run:
         self.narrative = first
         chosen, revise_answers = first, ()
         if self.sets.status == "sampled":
-            kept = self._test_and_revise(first)
+            kept = self._test_and_revise(first, rng)
             chosen, revise_answers = kept.narrative, kept.revise
             confirm = self._read("confirm", chosen, self.sets.confirm)
         else:
@@ -135,7 +136,7 @@ class _Run:
         outcome = self._second_claim(chosen, sorted(rejected), passed=passed, rng=rng)
         return self.result(outcome)
 
-    def _test_and_revise(self, first: str) -> _Candidate:
+    def _test_and_revise(self, first: str, rng: np.random.Generator) -> _Candidate:
         candidates = [self._test(first)]
         self._keep(candidates)
         while (
@@ -155,13 +156,22 @@ class _Run:
             ]
             if not rejected and not accepted:
                 break
+            rejected = steps.capped(
+                rejected, cap=self.settings.max_revise_members, rng=rng
+            )
+            accepted = steps.capped(
+                accepted, cap=self.settings.max_revise_outside, rng=rng
+            )
             request = steps.revise_request(
                 self.prompts.revise,
                 last.narrative,
+                covered=last.coverage,
+                specific=last.specificity,
+                settings=self.settings,
                 rejected=self._texts(rejected),
                 accepted=self._texts(accepted),
             )
-            revised = self._write(
+            revised = self._write_checked(
                 "revise", request, self.prompts.revise, (*rejected, *accepted)
             )
             self.revisions += 1
@@ -206,7 +216,9 @@ class _Run:
         request = steps.second_claim_request(
             self.prompts.second_claim, narrative, self._texts(naming)
         )
-        second = self._write("second_claim", request, self.prompts.second_claim, naming)
+        second = self._write_checked(
+            "second_claim", request, self.prompts.second_claim, naming
+        )
         covered = steps.coverage(self._read("second_test", second, testing))
         if (
             covered.share is not None
@@ -216,12 +228,43 @@ class _Run:
             return "two_claims"
         return fallback
 
+    def _write_checked(
+        self,
+        step: Step,
+        request: WriteRequest,
+        prompt: Prompt,
+        message_ids: Sequence[str],
+    ) -> str:
+        """Return a written sentence, asked again while off length or attributing.
+
+        Length is asked up to `length_retries` times, attribution once after; the
+        last sentence is kept either way.
+        """
+        narrative = self._write(step, request, prompt, message_ids)
+        for _ in range(self.settings.length_retries):
+            words = steps.count_words(narrative)
+            if steps.length_ok(words, settings=self.settings):
+                break
+            again = steps.length_retry_request(
+                request, narrative, words=words, settings=self.settings
+            )
+            narrative = self._write(step, again, prompt, message_ids, retry="length")
+        match = steps.attribution(narrative, self.prompts.attribution)
+        if match is not None:
+            again = steps.attribution_retry_request(request, narrative, match)
+            narrative = self._write(
+                step, again, prompt, message_ids, retry="attribution"
+            )
+        return narrative
+
     def _write(
         self,
         step: Step,
         request: WriteRequest,
         prompt: Prompt,
         message_ids: Sequence[str],
+        *,
+        retry: Retry | None = None,
     ) -> str:
         self._budget(1)
         self.written += 1
@@ -249,6 +292,7 @@ class _Run:
                 input_tokens=written.input_tokens if written else 0,
                 output_tokens=written.output_tokens if written else 0,
                 elapsed_s=time.perf_counter() - start,
+                retry=retry,
             )
         )
         if status != "answered":
@@ -294,6 +338,14 @@ class _Run:
         return [self.texts[message_id] for message_id in message_ids]
 
     def result(self, outcome: Outcome) -> ClusterResult:
+        kept = [s for s in (self.narrative, self.second) if s is not None]
+        check = (
+            steps.check_sentences(
+                kept, phrases=self.prompts.attribution, settings=self.settings
+            )
+            if kept
+            else None
+        )
         return ClusterResult(
             cluster_id=self.sets.cluster_id,
             sampling_status=self.sets.status,
@@ -304,6 +356,7 @@ class _Run:
             specificity=self.specificity,
             dispute_share=self.disputes,
             revisions=self.revisions,
+            check=check,
             trace=tuple(self.trace),
         )
 

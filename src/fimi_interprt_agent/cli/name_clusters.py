@@ -121,7 +121,12 @@ def main(dict_cfg: DictConfig) -> None:
     click.echo(f"{len(results)} clusters: {outcomes}")
     click.echo(
         f"median coverage {_number(summary.median_coverage)}, "
-        f"median specificity {_number(summary.median_specificity)}"
+        f"median specificity {_number(summary.median_specificity)}, "
+        f"median words {_number(summary.median_words)}"
+    )
+    click.echo(
+        f"{summary.length_failed} clusters off length, "
+        f"{summary.attribution_flagged} flagged for attribution"
     )
     click.echo(
         f"{summary.writer_calls} writer and {summary.reader_calls} reader calls "

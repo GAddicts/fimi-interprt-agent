@@ -32,6 +32,11 @@ naming:
   second_claim_coverage: 0.6  # share of the held-out half of rejected members that must state the second sentence
   second_claim_min: 4  # fewer rejected members held out: no second sentence
   max_calls_per_cluster: 400  # writer and reader calls together
+  min_words: 5
+  max_words: 15
+  length_retries: 2  # per sentence written; the last one is kept even when still off length
+  max_revise_members: 30  # more rejected members: a random sample of this many is shown
+  max_revise_outside: 12  # more accepted far-set messages: a random sample of this many is shown
 
 concurrency: 8  # reader calls at once
 limit_clusters: null  # name only the first N clusters by id; null: all

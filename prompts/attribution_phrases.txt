@@ -1,0 +1,28 @@
+# Wordings that say who spreads a claim or frame it (spec F30); a narrative must hold none.
+# One pattern per line: a case-insensitive substring, or after `re:` a case-insensitive
+# Python regular expression. A hash sign starts a comment, so no pattern may hold one.
+# A sentence whose subject is the actor itself is flagged too: the list cannot tell.
+
+propaganda
+disinformation
+misinformation
+pro-Russian
+pro-Kremlin
+pro-Ukrainian
+Kremlin narrative
+hostile actor
+information operation
+influence operation
+re:\badversar(?:y|ies)\b
+re:\bbots?\b
+re:\btrolls?\b
+
+# "..., as Russian military units claim", "as claimed by ..."
+re:\bas\s+[\w\s'-]{1,60}?\bclaims?\b
+re:\bas\s+(?:claimed|reported|stated|alleged)\s+by\b
+# "according to ..."
+re:\baccording\s+to\b
+# "<someone> claims that ..."
+re:\b[\w-]+\s+claims?\s+that\b
+# "<someone> media", "Russian media report ...", not "social media"
+re:\b(?!social\b)[\w-]+\s+media\b

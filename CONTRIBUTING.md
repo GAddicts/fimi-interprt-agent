@@ -36,7 +36,7 @@ flowchart TD
         asking["decisions/asking.py, questions.py<br/>asks many questions, the standard question"]:::side
         nsteps["naming/steps.py<br/>requests, estimates, pass and confirm rules"]:::pure
         nloop["naming/loop.py<br/>names one cluster with a writer and a reader"]:::side
-        nreport["naming/report.py<br/>reads prompts, writes narratives and trace"]:::side
+        nreport["naming/report.py<br/>reads prompts and phrases, writes narratives and trace"]:::side
         cli --> config
         cli --> paths
         config --> decisions
@@ -86,10 +86,11 @@ tests cover. `sampling` splits the same way: `families.py`, `sets.py` and `figur
 generator, and `report.py` reads the texts and writes the results. Each cluster draws with its own generator, made
 from the seed and a hash of the cluster's id, so clusters drawn in any order get the same sets. `naming` splits the
 same way: `steps.py` builds the writer's requests and decides from the reader's verdicts (Wilson intervals, the pass,
-best-candidate and confirmation rules), and `loop.py` calls the writer and the reader for one cluster, recording each
-call by message id, never by text; `report.py` reads the prompts in `prompts/` and writes the results. A `writers` kind
-is effectful like a `decisions` kind, with its request building and reply parsing in pure module functions. An `embedders` kind
-that loads a model imports its library at the first `embed` call; the `embeddings` extra in `pyproject.toml` holds
+best-candidate and confirmation rules, the word count and the attribution phrase match), and `loop.py` calls the
+writer and the reader for one cluster, asking the writer again when a sentence is off length or attributes the claim,
+and recording each call by message id, never by text; `report.py` reads the prompts and the phrase list in `prompts/`
+and writes the results. A `writers` kind is effectful like a `decisions` kind, with its request building and reply
+parsing in pure module functions. An `embedders` kind that loads a model imports its library at the first `embed` call; the `embeddings` extra in `pyproject.toml` holds
 those libraries.
 
 `nuikit` is the library every project from the template builds on: what schemas and families extend, and what an
@@ -150,7 +151,9 @@ tests/                    mirrors src/ module by module
 scripts/                  exploratory or one-time runnables, never imported; rerun ones become cli/ commands
 notebooks/                exploration only, outputs stripped; reference/ for third-party notebooks
 .claude/                  settings.json enables the plugins; rules/ holds the template's rules
-prompts/                  system prompts of the naming steps (name, revise, second_claim); product content, not Python
+prompts/                  product content, not Python
+  name.md, revise.md, second_claim.md  system prompts of the naming steps
+  attribution_phrases.txt wordings a narrative must not hold (spec F30): substrings, `re:` regular expressions
 docs/                     product spec and its HTML page
 runs/ data/               gitignored
 ```

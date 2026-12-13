@@ -3,7 +3,7 @@
 import json
 
 import numpy as np
-from attrs import asdict, define
+from attrs import asdict, define, evolve, field
 
 from fimi_interprt_agent.decisions.base import (
     Decider,
@@ -11,7 +11,7 @@ from fimi_interprt_agent.decisions.base import (
     Decision,
     Question,
 )
-from fimi_interprt_agent.naming import loop
+from fimi_interprt_agent.naming import loop, steps
 from fimi_interprt_agent.naming.steps import NamingConfig, Prompt, Prompts
 from fimi_interprt_agent.sampling.sets import SampleSets
 from fimi_interprt_agent.writers.base import (
@@ -27,6 +27,7 @@ PROMPTS = Prompts(
     name=Prompt(name="name", text="name it", version="n1"),
     revise=Prompt(name="revise", text="revise it", version="r1"),
     second_claim=Prompt(name="second_claim", text="name the rest", version="s1"),
+    attribution=(),
 )
 
 
@@ -47,6 +48,23 @@ class RefusingWriter(Writer[WriterConfig]):
 
     def write(self, request: WriteRequest) -> Written:
         raise WriteRefused("bio")
+
+
+@define
+class RecordingWriter(Writer[WriterConfig]):
+    """Writer that returns its sentences in turn and keeps each request."""
+
+    sentences: list[str]
+    requests: list[WriteRequest] = field(factory=list)
+
+    def write(self, request: WriteRequest) -> Written:
+        self.requests.append(request)
+        sentence = self.sentences[min(len(self.requests), len(self.sentences)) - 1]
+        return Written({"narrative": sentence}, input_tokens=5, output_tokens=2)
+
+
+def _recording(*sentences: str) -> RecordingWriter:
+    return RecordingWriter(WriterConfig(kind="recording"), list(sentences))
 
 
 def _ids(prefix: str, n: int) -> tuple[str, ...]:
@@ -82,7 +100,15 @@ def _members(prefix: str, n: int, word: str) -> dict[str, str]:
     return {m: f"{word} {m}" for m in _ids(prefix, n)}
 
 
-def _name(sets, texts, *replies: str, writer: Writer | None = None, **settings):
+def _name(
+    sets,
+    texts,
+    *replies: str,
+    writer: Writer | None = None,
+    prompts: Prompts = PROMPTS,
+    **settings,
+):
+    """Name the cluster; one-word sentences pass the length check unless overridden."""
     if writer is None:
         writer = WriterFactory.from_config(
             {"kind": "scripted", "replies": [{"narrative": r} for r in replies]}
@@ -92,8 +118,8 @@ def _name(sets, texts, *replies: str, writer: Writer | None = None, **settings):
         texts,
         writer=writer,
         reader=KeywordReader(DeciderConfig(kind="keyword")),
-        prompts=PROMPTS,
-        settings=NamingConfig(**settings),
+        prompts=prompts,
+        settings=NamingConfig(**{"min_words": 1, **settings}),
         concurrency=4,
         rng=np.random.default_rng(0),
     )
@@ -230,3 +256,94 @@ def test_trace_holds_message_ids_and_never_a_text():
     assert "alpha read00" not in dumped
     shown = {m for record in result.trace for m in record.message_ids}
     assert shown == {*sets.reading, *sets.revise, *sets.confirm, *sets.far}
+
+
+def _writes(result):
+    return [(r.step, r.retry, r.narrative) for r in result.trace if r.is_write]
+
+
+def test_too_long_sentence_is_asked_again_and_retry_is_traced_and_counted():
+    sets, texts = _coherent_cluster()
+    writer = _recording("alpha one two three", "alpha")
+
+    result = _name(sets, texts, writer=writer, max_words=2)
+
+    assert _writes(result) == [
+        ("name", None, "alpha one two three"),
+        ("name", "length", "alpha"),
+    ]
+    assert writer.requests[1].user.startswith(writer.requests[0].user)
+    assert "It has 4 words; the sentence must have 1 to 2 words." in (
+        writer.requests[1].user
+    )
+    assert result.model_calls == 2 + 20 + 20
+    assert result.check is not None
+    assert (result.narrative, result.check.length_ok) == ("alpha", True)
+
+
+def test_length_retry_counts_toward_call_budget():
+    sets, texts = _coherent_cluster()
+
+    result = _name(
+        sets,
+        texts,
+        writer=_recording("alpha one two three", "alpha"),
+        max_words=2,
+        max_calls_per_cluster=21,
+    )
+
+    assert (result.outcome, result.model_calls) == ("budget", 2)
+
+
+def test_exhausted_length_retries_keep_last_sentence_with_length_not_ok():
+    sets, texts = _coherent_cluster()
+    writer = _recording("alpha one two", "alpha two three", "alpha three four")
+
+    result = _name(sets, texts, writer=writer, max_words=2, length_retries=2)
+
+    assert [retry for _, retry, _ in _writes(result)] == [None, "length", "length"]
+    assert result.check is not None
+    assert (result.outcome, result.narrative) == ("confirmed", "alpha three four")
+    assert (result.check.words, result.check.length_ok) == (3, False)
+
+
+def test_attributing_sentence_is_asked_again_once_then_kept_and_flagged():
+    sets, texts = _coherent_cluster()
+    prompts = evolve(PROMPTS, attribution=steps.parse_phrases("propaganda"))
+    writer = _recording("alpha propaganda", "alpha Propaganda again")
+
+    result = _name(sets, texts, writer=writer, prompts=prompts)
+
+    assert _writes(result) == [
+        ("name", None, "alpha propaganda"),
+        ("name", "attribution", "alpha Propaganda again"),
+    ]
+    assert 'It contains "propaganda"' in writer.requests[1].user
+    assert result.check is not None
+    assert result.check.attribution_pattern == "propaganda"
+
+
+def test_attribution_retry_that_drops_wording_leaves_no_flag():
+    sets, texts = _coherent_cluster()
+    prompts = evolve(PROMPTS, attribution=steps.parse_phrases("propaganda"))
+
+    result = _name(
+        sets, texts, writer=_recording("alpha propaganda", "alpha"), prompts=prompts
+    )
+
+    assert result.check is not None
+    assert (result.narrative, result.check.attribution_pattern) == ("alpha", None)
+
+
+def test_revision_shows_at_most_capped_rejected_members_and_outside_messages():
+    sets, texts = _cluster(
+        revise=_members("rev", 10, "beta"), confirm=_members("con", 20, "beta")
+    )
+    writer = _recording("gamma", "beta")
+
+    _name(sets, texts, writer=writer, max_revise_members=4, max_revise_outside=3)
+
+    revise_user = writer.requests[1].user
+    assert (revise_user.count("<member "), revise_user.count("<outside ")) == (4, 3)
+    assert "Coverage is too low: 0 of 10" in revise_user
+    assert "Specificity is too low: 10 of 10" in revise_user
