@@ -1,7 +1,7 @@
-"""`systemone` decider: a decision model behind `transformers serve` at /v1/systemone.
+"""`systemone` decider: a decision model behind vLLM's /v1/systemone endpoint.
 
-The wire format follows a summary of the `transformers serve` docs and is not yet
-checked against a running server.
+The wire format is checked against vLLM 0.35.0 serving `baselabs/elephant-1`
+(scripts/serve_decision_model.sh).
 """
 
 import threading
@@ -26,7 +26,7 @@ from fimi_interprt_agent.decisions.base import (
 class SystemoneDeciderConfig(DeciderConfig):
     """Settings of the `systemone` decider."""
 
-    base_url: str = "http://localhost:8080"
+    base_url: str = "http://localhost:8000"
     model: str
     timeout_s: PositiveFloat = 30.0
 
@@ -72,6 +72,16 @@ def parse(payload: Any, question: Question) -> Decision:
     )
 
 
+def error_message(response: httpx.Response) -> str:
+    """Return the server's reason for an error reply, else the start of its body."""
+    try:
+        error = response.json().get("error")
+    except ValueError, AttributeError:
+        error = None
+    message = error.get("message") if isinstance(error, Mapping) else None
+    return message if isinstance(message, str) else response.text[:200]
+
+
 def _probabilities(raw: object, question: Question) -> dict[str, float]:
     if not isinstance(raw, Mapping) or set(raw) != set(question.answers):
         raise DecisionFailed("the reply lacks a probability for every allowed answer")
@@ -96,7 +106,10 @@ class SystemoneDecider(Decider[SystemoneDeciderConfig]):
         body = request_body(state, question, model=self.config.model)
         try:
             response = self._http().post("/v1/systemone", json=body)
-            response.raise_for_status()
+            if response.is_error:
+                raise DecisionFailed(
+                    f"HTTP {response.status_code}: {error_message(response)}"
+                )
             payload = response.json()
         except httpx.HTTPError as err:
             raise DecisionFailed(f"{type(err).__name__}: {err}") from err

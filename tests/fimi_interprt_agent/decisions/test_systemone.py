@@ -1,4 +1,8 @@
-"""`systemone` decider: request bodies and response parsing follow the wire format."""
+"""`systemone` decider: request bodies and response parsing follow vLLM's wire format.
+
+The payloads were recorded from vLLM 0.35.0 serving `baselabs/elephant-1`, over a
+made-up sentence.
+"""
 
 import json
 
@@ -8,65 +12,118 @@ import pytest
 from fimi_interprt_agent.decisions.base import DecisionFailed, Question
 from fimi_interprt_agent.decisions.items import systemone
 
-QUESTION = Question(name="q", instructions="Is it?", answers={"yes": "y", "no": "n"})
+# conventions: STY-8 - the recorded request is a Ukrainian sentence, kept as sent.
+STATE = "Міська рада оголосила, що новий міст через річку відкриють навесні."
+INSTRUCTIONS = (
+    'Does the message state this narrative: "The city is opening a new bridge"?'
+)
+QUESTION = Question(
+    name="narrative",
+    instructions=INSTRUCTIONS,
+    answers={
+        "states": "the message asserts the narrative",
+        "disputes": "the message denies or argues against the narrative",
+        "unrelated": "the message neither asserts nor denies the narrative",
+    },
+)
+RECORDED_REQUEST = {
+    "model": "baselabs/elephant-1",
+    "state": STATE,
+    "questions": {
+        "narrative": {
+            "type": "choice",
+            "instructions": INSTRUCTIONS,
+            "criteria": {
+                "states": "the message asserts the narrative",
+                "disputes": "the message denies or argues against the narrative",
+                "unrelated": "the message neither asserts nor denies the narrative",
+            },
+        }
+    },
+}
+RECORDED_REPLY = {
+    "id": "decision-98061bf588307ac1",
+    "object": "structured_decision",
+    "created": 1797201003,
+    "model": "baselabs/elephant-1",
+    "answers": {
+        "narrative": {
+            "type": "choice",
+            "choice": "states",
+            "probabilities": {
+                "states": 0.99164402873082,
+                "disputes": 0.0021562904086840366,
+                "unrelated": 0.006199680860495909,
+            },
+            "confidence": 0.875025791443243,
+        }
+    },
+    "usage": {"input_tokens": 146, "output_tokens": 1},
+    "diagnostics": {
+        "narrative": {"label_mass": 0.8823990929115625, "argmax_is_label": True}
+    },
+    "joint": None,
+}
+RECORDED_TOO_LONG = {
+    "error": {
+        "message": (
+            "question 'narrative': the prompt has 33124 tokens, which with the answer"
+            " token exceeds max_model_len=16384; nothing is truncated"
+        ),
+        "type": "BadRequestError",
+        "param": None,
+        "code": 400,
+    }
+}
 
 
 def _payload(answer: dict) -> dict:
     return {
-        "model": "m",
-        "answers": {"q": answer},
-        "usage": {"input_tokens": 12, "output_tokens": 0},
+        "answers": {"narrative": answer},
+        "usage": {"input_tokens": 12, "output_tokens": 1},
     }
 
 
-def test_request_body_names_question_with_its_criteria():
-    body = systemone.request_body("text", QUESTION, model="m")
+def test_request_body_puts_question_text_in_question_instructions():
+    body = systemone.request_body(STATE, QUESTION, model="baselabs/elephant-1")
 
-    assert body == {
-        "model": "m",
-        "state": "text",
-        "questions": {
-            "q": {
-                "type": "choice",
-                "instructions": "Is it?",
-                "criteria": {"yes": "y", "no": "n"},
-            }
-        },
-    }
+    assert body == RECORDED_REQUEST
 
 
-def test_response_parses_into_decision_with_own_confidence():
-    payload = _payload(
-        {
-            "type": "choice",
-            "choice": "yes",
-            "probabilities": {"yes": 0.75, "no": 0.25},
-            "confidence": 0.99,
-        }
+def test_recorded_reply_parses_into_decision_with_own_confidence():
+    decision = systemone.parse(RECORDED_REPLY, QUESTION)
+
+    assert (decision.answer, decision.input_tokens, decision.output_tokens) == (
+        "states",
+        146,
+        1,
     )
-
-    decision = systemone.parse(payload, QUESTION)
-
-    assert (decision.answer, decision.confidence) == ("yes", 0.5)
-    assert (decision.input_tokens, decision.output_tokens) == (12, 0)
+    assert decision.confidence == pytest.approx(
+        (0.99164402873082 - 1 / 3) / (2 / 3), rel=1e-6
+    )
 
 
 def test_response_without_answer_to_question_fails():
     payload = {"answers": {}, "usage": {}}
 
-    with pytest.raises(DecisionFailed, match="no answer to q"):
+    with pytest.raises(DecisionFailed, match="no answer to narrative"):
         systemone.parse(payload, QUESTION)
 
 
 def test_response_with_answer_outside_question_fails():
-    payload = _payload({"choice": "maybe", "probabilities": {"yes": 0.5, "no": 0.5}})
+    payload = _payload(
+        {
+            "choice": "maybe",
+            "probabilities": {"states": 0.5, "disputes": 0.5, "unrelated": 0},
+        }
+    )
 
     with pytest.raises(DecisionFailed, match="not one of the allowed answers"):
         systemone.parse(payload, QUESTION)
 
 
 def test_response_without_probabilities_fails():
-    payload = _payload({"choice": "yes"})
+    payload = _payload({"choice": "states"})
 
     with pytest.raises(DecisionFailed, match="lacks a probability"):
         systemone.parse(payload, QUESTION)
@@ -88,20 +145,31 @@ def test_decide_posts_body_and_parses_reply():
 
     def handler(request):
         seen.append((request.url.path, json.loads(request.content)["model"]))
-        return httpx.Response(
-            200, json=_payload({"choice": "no", "probabilities": {"yes": 0, "no": 1}})
-        )
+        return httpx.Response(200, json=RECORDED_REPLY)
 
-    decision = _decider_answering(handler).decide("text", QUESTION)
+    decision = _decider_answering(handler).decide(STATE, QUESTION)
 
-    assert (seen, decision.answer) == ([("/v1/systemone", "m")], "no")
+    assert (seen, decision.answer) == ([("/v1/systemone", "m")], "states")
 
 
-def test_decide_on_error_status_fails():
-    decider = _decider_answering(lambda request: httpx.Response(503))
+def test_decide_on_error_reply_fails_with_server_reason():
+    decider = _decider_answering(
+        lambda request: httpx.Response(400, json=RECORDED_TOO_LONG)
+    )
 
-    with pytest.raises(DecisionFailed, match="HTTPStatusError"):
-        decider.decide("text", QUESTION)
+    with pytest.raises(
+        DecisionFailed, match="HTTP 400: question 'narrative': the prompt has"
+    ):
+        decider.decide(STATE, QUESTION)
+
+
+def test_decide_on_error_without_json_fails_with_raw_body():
+    decider = _decider_answering(
+        lambda request: httpx.Response(503, text="upstream down")
+    )
+
+    with pytest.raises(DecisionFailed, match="HTTP 503: upstream down"):
+        decider.decide(STATE, QUESTION)
 
 
 def test_decide_on_transport_error_fails():
@@ -109,4 +177,4 @@ def test_decide_on_transport_error_fails():
         raise httpx.ConnectError("refused", request=request)
 
     with pytest.raises(DecisionFailed, match="ConnectError"):
-        _decider_answering(handler).decide("text", QUESTION)
+        _decider_answering(handler).decide(STATE, QUESTION)
