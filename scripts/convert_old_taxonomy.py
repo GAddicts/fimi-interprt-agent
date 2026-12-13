@@ -1,0 +1,58 @@
+"""Convert the old pipeline's topics file into this project's taxonomy format.
+
+The old file holds two mappings: `topics`, a topic's name to its definition with
+positive and negative examples, and `topics_for_cleaning_with_clustering`, a noise
+category's id to a one-line description. The old pipeline and the analysts' reviews
+store a topic by its name, so the name is also the topic's id here. The old file
+has no subtopics.
+
+The output is checked by loading it as a taxonomy, and written through a `.part`
+file. Run it with
+`env -u VIRTUAL_ENV uv run python scripts/convert_old_taxonomy.py OLD_FILE OUTPUT`.
+"""
+
+import argparse
+from pathlib import Path
+
+import yaml
+
+from fimi_interprt_agent.taxonomies import loading
+
+
+def convert(old: dict[str, dict[str, str]]) -> dict[str, object]:
+    """Return the taxonomy file's content for the old file's content."""
+    return {
+        "topics": [
+            {"id": name, "name": name, "definition": definition.strip()}
+            for name, definition in old["topics"].items()
+        ],
+        "noise": [
+            {"id": category, "definition": description.strip()}
+            for category, description in old[
+                "topics_for_cleaning_with_clustering"
+            ].items()
+        ],
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+    parser.add_argument("old", type=Path, help="the old pipeline's topics.yaml")
+    parser.add_argument("output", type=Path, help="the taxonomy file to write")
+    args = parser.parse_args()
+    old = yaml.safe_load(args.old.read_text(encoding="utf-8"))
+    text = yaml.safe_dump(convert(old), allow_unicode=True, sort_keys=False, width=100)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    part = args.output.with_name(args.output.name + ".part")
+    part.write_text(text, encoding="utf-8")
+    taxonomy = loading.load(part)
+    part.replace(args.output)
+    print(
+        f"wrote {args.output}: {len(taxonomy.topics)} topics, "
+        f"{sum(len(t.subtopics) for t in taxonomy.topics)} subtopics, "
+        f"{len(taxonomy.noise)} noise categories"
+    )
+
+
+if __name__ == "__main__":
+    main()

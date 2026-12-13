@@ -13,7 +13,11 @@ type Status = Literal["answered", "refused", "failed"]
 
 @frozen
 class Verdict:
-    """One item's outcome; `detail` holds the refusal category or failure reason."""
+    """One item's outcome; `detail` holds the refusal category or failure reason.
+
+    `decided_by` is the kind that answered; empty when none did, and in verdicts
+    written before it was recorded.
+    """
 
     item_id: str
     cluster_id: str
@@ -27,6 +31,7 @@ class Verdict:
     output_tokens: int
     elapsed_s: float
     detail: str
+    decided_by: str = ""
 
 
 def answered(item: Item, decision: Decision, *, elapsed_s: float) -> Verdict:
@@ -43,6 +48,7 @@ def answered(item: Item, decision: Decision, *, elapsed_s: float) -> Verdict:
         output_tokens=decision.output_tokens,
         elapsed_s=elapsed_s,
         detail="",
+        decided_by=decision.decided_by,
     )
 
 

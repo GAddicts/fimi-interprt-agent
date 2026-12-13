@@ -1,0 +1,15 @@
+# Entry config of `fimi-interprt-agent-place-clusters`: values set below change every run of this repo.
+# Every setting with its default: defaults/place_clusters.yaml (generated).
+# The two deciders come from one group, each at its own key:
+# `decider@system_one=systemone decider@system_two=haiku` selects them.
+defaults:
+  - defaults/place_clusters@_here_
+  - decider@system_one: constant
+  - decider@system_two: constant
+  - hydra: default
+  - _self_
+
+# The manifest `fimi-interprt-agent-import-stored-run run_name=stored_run` writes.
+manifest: ${oc.env:PROJECT_ROOT}/runs/stored_run/manifest.json
+# Written by `scripts/convert_old_taxonomy.py <old topics.yaml> <this path>`.
+taxonomy: ${oc.env:PROJECT_ROOT}/data/taxonomies/ukraine_weekly.yaml

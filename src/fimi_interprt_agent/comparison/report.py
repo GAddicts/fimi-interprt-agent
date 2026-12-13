@@ -69,6 +69,7 @@ def write(
             ("output_tokens", pa.int64()),
             ("elapsed_s", pa.float64()),
             ("detail", pa.string()),
+            ("decided_by", pa.string()),
         ]
     )
     pq.write_table(pa.Table.from_pylist(rows, schema=schema), run_dir / _VERDICTS_FILE)

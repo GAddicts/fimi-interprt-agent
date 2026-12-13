@@ -25,13 +25,18 @@ class Question:
 
 @frozen
 class Decision:
-    """One answer with a probability per allowed answer and the tokens it cost."""
+    """One answer with a probability per allowed answer and the tokens it cost.
+
+    `decided_by` is the kind of the decider that answered: each kind sets its own,
+    and a kind that passes the question on keeps the answering one's.
+    """
 
     answer: str
     probabilities: Mapping[str, float]
     confidence: float
     input_tokens: int
     output_tokens: int
+    decided_by: str = ""
 
 
 class DecisionRefused(Exception):  # noqa: N818 - the caller records it as a status, not an error.

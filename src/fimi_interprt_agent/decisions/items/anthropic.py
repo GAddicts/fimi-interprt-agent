@@ -4,7 +4,7 @@ import json
 import threading
 from typing import TYPE_CHECKING, Any, Literal
 
-from attrs import define, field
+from attrs import define, evolve, field
 from pydantic import Field, PositiveInt, SecretStr
 
 from nuikit.errors import ConfigError
@@ -159,7 +159,7 @@ class AnthropicDecider(Decider[AnthropicDeciderConfig]):
             message = self._api().messages.create(**params)
         except anthropic.AnthropicError as err:
             raise DecisionFailed(f"{type(err).__name__}: {err}") from err
-        return parse(message, question)
+        return evolve(parse(message, question), decided_by=self.kind)
 
     def _api(self) -> anthropic.Anthropic:
         import anthropic

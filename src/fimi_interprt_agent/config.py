@@ -20,6 +20,7 @@ from nuikit.registry import KindConfig
 from fimi_interprt_agent.decisions.base import DeciderConfig, DeciderFactory
 from fimi_interprt_agent.embedders.base import EmbedderConfig, EmbedderFactory
 from fimi_interprt_agent.naming.steps import NamingConfig
+from fimi_interprt_agent.placement.steps import PlacementConfig
 from fimi_interprt_agent.sampling.sets import SamplingConfig
 from fimi_interprt_agent.writers.base import WriterConfig, WriterFactory
 
@@ -130,6 +131,32 @@ class NameClustersConfig(EntryConfig):
         return WriterFactory.validate(data)
 
 
+class PlaceClustersConfig(EntryConfig):
+    """Entry config of `fimi-interprt-agent-place-clusters`."""
+
+    manifest: Path
+    root: Path | None = Field(
+        default=None,
+        description="folder the manifest's files must lie in; null: the project root",
+    )
+    taxonomy: Path
+    sampling: SamplingConfig = SamplingConfig()
+    placement: PlacementConfig = PlacementConfig()
+    concurrency: PositiveInt = Field(default=8, description="System 1 calls at once")
+    limit_clusters: PositiveInt | None = Field(
+        default=None, description="place only the first N clusters by id; null: all"
+    )
+    # Two deciders of one group: `decider@system_one=KIND` selects each.
+    # SerializeAsAny keeps the kind's own fields in the run's config.yaml.
+    system_one: SerializeAsAny[DeciderConfig]
+    system_two: SerializeAsAny[DeciderConfig]
+
+    @field_validator("system_one", "system_two", mode="before")
+    @classmethod
+    def _decider_by_kind(cls, data: Mapping[str, Any] | KindConfig) -> KindConfig:
+        return DeciderFactory.validate(data)
+
+
 GENERATED = (
     ConfigFile("defaults/run.yaml", MainConfig),
     ConfigFile(
@@ -145,5 +172,10 @@ GENERATED = (
         "defaults/name_clusters.yaml",
         NameClustersConfig,
         groups=("decider", "writer"),
+    ),
+    ConfigFile(
+        "defaults/place_clusters.yaml",
+        PlaceClustersConfig,
+        groups=("system_one", "system_two"),
     ),
 )

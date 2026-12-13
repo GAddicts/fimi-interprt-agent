@@ -37,6 +37,10 @@ flowchart TD
         nsteps["naming/steps.py<br/>requests, estimates, pass and confirm rules"]:::pure
         nloop["naming/loop.py<br/>names one cluster with a writer and a reader"]:::side
         nreport["naming/report.py<br/>reads prompts and phrases, writes narratives and trace"]:::side
+        taxonomies["taxonomies/<br/>schema.py: taxonomy format; loading.py: reads it"]:::side
+        psteps["placement/steps.py<br/>questions, aggregate, outcome rules"]:::pure
+        ploop["placement/loop.py<br/>places one cluster with System 1 and System 2"]:::side
+        preport["placement/report.py<br/>writes placements and summary"]:::side
         cli --> config
         cli --> paths
         config --> decisions
@@ -66,6 +70,12 @@ flowchart TD
         nsteps --> asking
         cli --> nreport --> nsteps
         creport --> asking
+        config --> psteps
+        cli --> taxonomies
+        cli --> ploop --> psteps --> taxonomies
+        psteps --> decisions
+        ploop --> asking
+        cli --> preport --> psteps
     end
     nuikit["nuikit<br/>config, configgen, registry, errors,<br/>logging, runs, seeding"]:::kit
     project --> nuikit
@@ -90,7 +100,11 @@ best-candidate and confirmation rules, the word count and the attribution phrase
 writer and the reader for one cluster, asking the writer again when a sentence is off length or attributes the claim,
 and recording each call by message id, never by text; `report.py` reads the prompts and the phrase list in `prompts/`
 and writes the results. A `writers` kind is effectful like a `decisions` kind, with its request building and reply
-parsing in pure module functions. An `embedders` kind that loads a model imports its library at the first `embed` call; the `embeddings` extra in `pyproject.toml` holds
+parsing in pure module functions. `placement` splits the same way: `steps.py` builds the topic, noise and subtopic
+questions from a taxonomy, aggregates a cluster's answers (mean probability per answer) and holds the outcome rules,
+`loop.py` asks System 1 per message and System 2 once per uncertain cluster, and `report.py` writes. The `cascade`
+decider kind asks a first decider and passes the question to a second below its cutoff; `Decision.decided_by` records
+the kind that answered. An `embedders` kind that loads a model imports its library at the first `embed` call; the `embeddings` extra in `pyproject.toml` holds
 those libraries.
 
 `nuikit` is the library every project from the template builds on: what schemas and families extend, and what an
@@ -101,8 +115,8 @@ are not published.
 
 ## Import layers
 
-Dependencies point down: `cli` > `config` > `naming` > `comparison | sampling` >
-`decisions | embedders | stored_runs | index | writers` > `manifests` > `paths`. Siblings joined by `|` never import each other, and any layer may import `nuikit`.
+Dependencies point down: `cli` > `config` > `naming | placement` > `comparison | sampling` >
+`decisions | embedders | stored_runs | index | writers` > `manifests | taxonomies` > `paths`. Siblings joined by `|` never import each other, and any layer may import `nuikit`.
 The import-linter contract in `pyproject.toml` enforces the order. It is exhaustive, so a new subpackage fails
 `make check` until it is placed in `layers`: a domain goes between `config` and `paths`, as a sibling of the domains
 it doesn't import or in a layer above them. A standalone subpackage (a proxy, a client) also gets a `forbidden`
@@ -126,6 +140,7 @@ configs/                  Hydra YAML; generated files say so in their first line
   run.yaml                entry config of fimi-interprt-agent-run: picks groups, holds this repo's choices
   compare_readers.yaml    entry config of fimi-interprt-agent-compare-readers
   name_clusters.yaml      entry config of fimi-interprt-agent-name-clusters
+  place_clusters.yaml     entry config of fimi-interprt-agent-place-clusters; picks two deciders, decider@system_one and decider@system_two
   defaults/<command>.yaml every setting of a command's schema with its default (generated)
   decider/<kind>.yaml     each decider kind with its defaults, selected by decider=<kind> (generated)
   embedder/<kind>.yaml    each embedder kind with its defaults, selected by embedder=<kind> (generated)
@@ -136,9 +151,11 @@ src/fimi_interprt_agent/
   cli/                    one module per console script: the composition roots
   config.py               entry config schemas + GENERATED (files `make configs` writes)
   stored_runs/            stored run of the old pipeline: model.py holds the records, loading.py reads the parquet tables, selection.py chooses the messages to export, exporting.py writes them as a manifest
-  decisions/              family: deciders that answer a closed question about a text (constant, systemone, anthropic); asking.py asks many at once, questions.py holds the standard questions
+  decisions/              family: deciders that answer a closed question about a text (constant, systemone, anthropic, cascade); asking.py asks many at once, questions.py holds the standard questions
   writers/                family: models that write text to a JSON schema (scripted, anthropic)
   naming/                 name clusters: steps.py builds requests and decides, loop.py names one cluster, report.py writes
+  placement/              place clusters: steps.py builds questions and decides, loop.py places one cluster, report.py writes
+  taxonomies/             an analyst's taxonomy: schema.py is the format (topics, subtopics, noise), loading.py reads it
   comparison/             compare readers: questions.py builds items, agreement.py compares, report.py asks and writes
   manifests/              manifest of a clustering run: schema.py is the format, loading.py reads, writes and fingerprints it
   index/                  nearest-message search: search.py is pure numpy, loading.py builds the index from a manifest
@@ -230,5 +247,9 @@ the `gh` CLI, makes the squash commit the PR title alone.
 
 ## Deviations
 
-None yet. A rule this repo can't follow yet goes here, with the reason. A rule that does not apply to it at all also
+- LAY-7: `scripts/convert_old_taxonomy.py` writes the taxonomy `place_clusters.yaml` reads by default into the
+  gitignored `data/taxonomies/`, not a committed and pinned file: the taxonomy is the analysts' and its source file
+  lies outside this repository, so a new checkout runs the script once.
+
+A rule this repo can't follow yet goes here, with the reason. A rule that does not apply to it at all also
 goes in `ignore` of the `[tool.conventions]` table in `pyproject.toml`, so the hooks skip it.

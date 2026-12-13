@@ -2,6 +2,7 @@
 
 import json
 
+import pyarrow.parquet as pq
 import pytest
 from attrs import define
 
@@ -30,7 +31,14 @@ class ScriptedDecider(Decider[DeciderConfig]):
         if state == "fail":
             raise DecisionFailed("timeout")
         probabilities = {"states": 1.0, "disputes": 0.0, "unrelated": 0.0}
-        return Decision("states", probabilities, 1.0, input_tokens=5, output_tokens=1)
+        return Decision(
+            "states",
+            probabilities,
+            1.0,
+            input_tokens=5,
+            output_tokens=1,
+            decided_by="scripted",
+        )
 
 
 def _item(n: int, state: str) -> Item:
@@ -86,3 +94,23 @@ def test_written_verdicts_read_back_equal(tmp_path):
 def test_reading_run_without_verdicts_raises_data_error(tmp_path):
     with pytest.raises(DataError, match=r"no verdicts\.parquet"):
         report.read(tmp_path)
+
+
+def test_verdicts_record_the_kind_that_answered():
+    verdicts = _ask()
+
+    assert [v.decided_by for v in verdicts] == ["scripted", "", "", "scripted"]
+
+
+def test_verdicts_written_before_the_kind_was_recorded_read_with_it_empty(tmp_path):
+    verdicts = _ask()
+    report.write(
+        verdicts,
+        summary=agreement.summarize(verdicts),
+        comparisons={},
+        run_dir=tmp_path,
+    )
+    path = tmp_path / "verdicts.parquet"
+    pq.write_table(pq.read_table(path).drop_columns(["decided_by"]), path)
+
+    assert {v.decided_by for v in report.read(tmp_path)} == {""}

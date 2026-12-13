@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from typing import Any
 
 import httpx
-from attrs import define, field
+from attrs import define, evolve, field
 from pydantic import PositiveFloat
 
 from fimi_interprt_agent.decisions.base import (
@@ -115,7 +115,7 @@ class SystemoneDecider(Decider[SystemoneDeciderConfig]):
             raise DecisionFailed(f"{type(err).__name__}: {err}") from err
         except ValueError as err:
             raise DecisionFailed(f"the reply is not JSON: {err}") from err
-        return parse(payload, question)
+        return evolve(parse(payload, question), decided_by=self.kind)
 
     def _http(self) -> httpx.Client:
         with self._lock:

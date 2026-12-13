@@ -40,4 +40,5 @@ class ConstantDecider(Decider[ConstantDeciderConfig]):
             confidence=confidence_of(probabilities),
             input_tokens=0,
             output_tokens=0,
+            decided_by=self.kind,
         )

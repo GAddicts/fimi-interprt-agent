@@ -18,6 +18,7 @@ dependencies = [
     "pyarrow>=26.0.1",
     "httpx>=0.29.0",
     "anthropic>=2.20.0",
+    "pyyaml>=6.0.4",
 ]
 
 [project.scripts]
@@ -27,6 +28,7 @@ fimi-interprt-agent-compare-readers = "fimi_interprt_agent.cli.compare_readers:m
 fimi-interprt-agent-import-stored-run = "fimi_interprt_agent.cli.import_stored_run:main"
 fimi-interprt-agent-sample = "fimi_interprt_agent.cli.sample:main"
 fimi-interprt-agent-name-clusters = "fimi_interprt_agent.cli.name_clusters:main"
+fimi-interprt-agent-place-clusters = "fimi_interprt_agent.cli.place_clusters:main"
 
 [project.optional-dependencies]
 # The `sentence_transformers` embedder; the `hashing` one needs none of it.
@@ -136,10 +138,10 @@ containers = ["fimi_interprt_agent"]
 layers = [
     "cli",
     "config",
-    "naming",
+    "naming | placement",
     "comparison | sampling",
     "decisions | embedders | stored_runs | index | writers",
-    "manifests",
+    "manifests | taxonomies",
     "paths",
 ]
 exhaustive = true
