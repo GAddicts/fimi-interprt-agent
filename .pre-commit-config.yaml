@@ -1,0 +1,77 @@
+# Installed by `make setup` (pre-commit and commit-msg stages).
+default_stages: [pre-commit]  # Only the commit-msg hook runs at that stage.
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-added-large-files
+      - id: check-merge-conflict
+      - id: check-toml
+      - id: check-yaml
+      # The three hooks that rewrite files leave third-party notebooks as published (TOOL-5).
+      - id: end-of-file-fixer
+        exclude: ^notebooks/reference/
+      - id: trailing-whitespace
+        exclude: ^notebooks/reference/
+  - repo: https://github.com/kynan/nbstripout
+    rev: 0.9.1
+    hooks:
+      - id: nbstripout
+        exclude: ^notebooks/reference/
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+  - repo: https://github.com/compilerla/conventional-pre-commit
+    rev: v4.4.0
+    hooks:
+      - id: conventional-pre-commit
+        stages: [commit-msg]
+        args: [--verbose, build, chore, ci, docs, feat, fix, perf, refactor, revert, style, test]
+  - repo: local
+    hooks:
+      # Local hooks run the versions pinned in uv.lock, the same ones `make check` uses.
+      - id: uv-lock
+        name: uv.lock is up to date
+        entry: uv lock --check
+        language: system
+        files: ^(pyproject\.toml|uv\.lock)$
+        pass_filenames: false
+      - id: ruff-check
+        name: ruff check
+        entry: uv run ruff check --force-exclude
+        language: system
+        types_or: [python, pyi]
+      - id: ruff-format
+        name: ruff format
+        entry: uv run ruff format --check --force-exclude
+        language: system
+        types_or: [python, pyi]
+      - id: pyright
+        name: pyright
+        entry: uv run pyright
+        language: system
+        types: [python]
+        pass_filenames: false
+      - id: check-comments
+        name: comments are sentences, no banners (DOC-2, DOC-4, DOC-5)
+        entry: uv run check-comments
+        language: system
+        types: [python]
+      - id: check-conventions
+        name: code rules an AST can decide (LAY, ARC, TYP, STY, ERR, LOG, TST, FAM, ENV)
+        entry: uv run check-conventions
+        language: system
+        types: [python]
+      - id: check-commit-msg
+        name: commit message is one short conventional line (GIT-1, GIT-2)
+        entry: uv run check-commit-msg
+        language: system
+        stages: [commit-msg]
+      - id: review-comments
+        name: comments and descriptions say only what code cannot (DOC-2 to DOC-7, asks claude -p)
+        entry: uv run review-comments
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [manual]

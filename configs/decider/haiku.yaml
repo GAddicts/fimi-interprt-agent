@@ -1,0 +1,5 @@
+# LLM_API_KEY is loaded from .env
+defaults:
+  - anthropic
+
+api_key: ${oc.env:LLM_API_KEY,null}

@@ -1,0 +1,123 @@
+"""Schemas of the entry configs; `make configs` mirrors them to configs/defaults/."""
+
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import (
+    Field,
+    NonNegativeInt,
+    PositiveInt,
+    SerializeAsAny,
+    field_validator,
+)
+
+from nuikit.config import Schema
+from nuikit.configgen import ConfigFile
+from nuikit.logging import LogFormat, LogLevel
+from nuikit.registry import KindConfig
+
+from fimi_interprt_agent.decisions.base import DeciderConfig, DeciderFactory
+from fimi_interprt_agent.embedders.base import EmbedderConfig, EmbedderFactory
+from fimi_interprt_agent.sampling.sets import SamplingConfig
+from fimi_interprt_agent.signals.base import SignalConfig, SignalFactory
+
+
+class EntryConfig(Schema):
+    """Settings of how a run starts, shared by every entry config."""
+
+    run_name: str = Field(
+        default="${now:%Y-%m-%d_%H-%M-%S}", description="directory under runs/"
+    )
+    seed: NonNegativeInt = 42
+    deterministic: bool = Field(
+        default=False, description="true: deterministic torch kernels, slower"
+    )
+    log_level: LogLevel = Field(default="info", description="debug|info|warning|error")
+    log_format: LogFormat = Field(
+        default="auto",
+        description="auto|console|json; auto: console in a terminal, JSON otherwise",
+    )
+
+
+class MainConfig(EntryConfig):
+    """Entry config of `fimi-interprt-agent-run` (configs/run.yaml)."""
+
+    samples: PositiveInt = 100
+    # SerializeAsAny keeps the kind's own fields in the run's config.yaml.
+    signal: SerializeAsAny[SignalConfig]
+
+    @field_validator("signal", mode="before")
+    @classmethod
+    def _signal_by_kind(cls, data: Mapping[str, Any] | KindConfig) -> KindConfig:
+        return SignalFactory.validate(data)
+
+
+class CompareReadersConfig(EntryConfig):
+    """Entry config of `fimi-interprt-agent-compare-readers`."""
+
+    stored_run_dir: Path = Field(description="five parquet tables of a stored run")
+    n_clusters: PositiveInt = Field(
+        default=40, description="clusters drawn at random among those with a narrative"
+    )
+    text: Literal["original", "translated"] = Field(
+        default="original",
+        description="original|translated",
+    )
+    members_per_cluster: PositiveInt = 15
+    outside_per_cluster: NonNegativeInt = Field(
+        default=15, description="messages of other clusters asked about this one"
+    )
+    concurrency: PositiveInt = 4
+    against: list[str] = Field(
+        default=[], description="earlier runs under runs/ to compare verdicts with"
+    )
+    # SerializeAsAny keeps the kind's own fields in the run's config.yaml.
+    decider: SerializeAsAny[DeciderConfig]
+
+    @field_validator("decider", mode="before")
+    @classmethod
+    def _decider_by_kind(cls, data: Mapping[str, Any] | KindConfig) -> KindConfig:
+        return DeciderFactory.validate(data)
+
+
+class ImportStoredRunConfig(EntryConfig):
+    """Entry config of `fimi-interprt-agent-import-stored-run`."""
+
+    stored_run_dir: Path = Field(description="five parquet tables of a stored run")
+    text: Literal["original", "translated"] = Field(
+        default="original",
+        description="original|translated; the one written to the run and embedded",
+    )
+    # SerializeAsAny keeps the kind's own fields in the run's config.yaml.
+    embedder: SerializeAsAny[EmbedderConfig]
+
+    @field_validator("embedder", mode="before")
+    @classmethod
+    def _embedder_by_kind(cls, data: Mapping[str, Any] | KindConfig) -> KindConfig:
+        return EmbedderFactory.validate(data)
+
+
+class SampleConfig(EntryConfig):
+    """Entry config of `fimi-interprt-agent-sample`."""
+
+    manifest: Path
+    root: Path | None = Field(
+        default=None,
+        description="folder the manifest's files must lie in; null: the project root",
+    )
+    sampling: SamplingConfig = SamplingConfig()
+
+
+GENERATED = (
+    ConfigFile("defaults/run.yaml", MainConfig, groups=("signal",)),
+    ConfigFile(
+        "defaults/compare_readers.yaml", CompareReadersConfig, groups=("decider",)
+    ),
+    ConfigFile(
+        "defaults/import_stored_run.yaml",
+        ImportStoredRunConfig,
+        groups=("embedder",),
+    ),
+    ConfigFile("defaults/sample.yaml", SampleConfig),
+)

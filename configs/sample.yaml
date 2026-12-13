@@ -1,0 +1,9 @@
+# Entry config of `fimi-interprt-agent-sample`: values set below change every run of this repo.
+# Every setting with its default: defaults/sample.yaml (generated).
+defaults:
+  - defaults/sample@_here_
+  - hydra: default
+  - _self_
+
+# The manifest `fimi-interprt-agent-import-stored-run run_name=stored_run` writes.
+manifest: ${oc.env:PROJECT_ROOT}/runs/stored_run/manifest.json

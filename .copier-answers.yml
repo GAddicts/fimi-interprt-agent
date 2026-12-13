@@ -1,0 +1,12 @@
+# Changes here will be overwritten by Copier; NEVER EDIT MANUALLY
+_commit: v1.1.0
+_src_path: gh:nuinashco/rnd-template
+author_email: ivan.havlytskyi@gmail.com
+author_name: Ivan Havlytskyi
+description: Turns the clusters of a topikit run into narratives with a taxonomy place,
+    a summary and quoted evidence
+example: true
+package: fimi_interprt_agent
+project_name: fimi-interprt-agent
+python: '3.14'
+use_wandb: false

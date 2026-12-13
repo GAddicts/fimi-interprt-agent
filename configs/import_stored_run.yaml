@@ -1,0 +1,9 @@
+# Entry config of `fimi-interprt-agent-import-stored-run`: values set below change every run of this repo.
+# Every setting with its default: defaults/import_stored_run.yaml (generated).
+defaults:
+  - defaults/import_stored_run@_here_
+  - embedder: hashing
+  - hydra: default
+  - _self_
+
+stored_run_dir: ${oc.env:PROJECT_ROOT}/data/stored_run

@@ -1,0 +1,9 @@
+# Entry config of `fimi-interprt-agent-compare-readers`: values set below change every run of this repo.
+# Every setting with its default: defaults/compare_readers.yaml (generated).
+defaults:
+  - defaults/compare_readers@_here_
+  - decider: constant
+  - hydra: default
+  - _self_
+
+stored_run_dir: ${oc.env:PROJECT_ROOT}/data/stored_run
