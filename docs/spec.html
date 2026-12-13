@@ -189,7 +189,7 @@ figcaption { font-size: 0.88rem; color: var(--muted); max-width: 46rem; }
 </head>
 <body>
 <main>
-  <p class="kicker">Requirements and evaluation plan · draft for review · revised 14 Dec 2026</p>
+  <p class="kicker">Requirements and evaluation plan · draft for review · revised 14 Dec 2026, with first measurements</p>
   <h1>FIMI interpretation agent</h1>
   <p class="lede">The agent takes the clusters that topikit finds and turns each one into a named narrative with a place in the taxonomy, a summary and quoted evidence. This page shows what it will do, what it must guarantee and how each output will be measured. Nothing here is built yet.</p>
   <p class="meta">It is block 3, Interpretation, of the <a href="https://claude.ai/artifact/9Ai7YMC4GhPJ5RFzVFcgEU">FIMI system design</a>. The text version of this page is <code>docs/spec.md</code> in the repository, and that file is the one that gets updated after review.</p>
@@ -221,7 +221,7 @@ figcaption { font-size: 0.88rem; color: var(--muted); max-width: 46rem; }
     <a href="#data"><i>9</i><b>Evaluation data</b><span>stored runs, public benchmarks, people</span></a>
     <a href="#gates"><i>10</i><b>Gates and experiments</b><span>what counts as good enough</span></a>
     <a href="#cost"><i>11</i><b>Cost</b><span>a pilot before any estimate</span></a>
-    <a href="#decisions"><i>12</i><b>Decisions</b><span>twenty made, six proposed, six open</span></a>
+    <a href="#decisions"><i>12</i><b>Decisions</b><span>twenty-three made, six proposed, six open</span></a>
     <a href="#review"><i>13</i><b>What the review changed</b><span>every finding and its fix</span></a>
     <a href="#owner"><i>14</i><b>What your review changed</b><span>seven comments, 13 Dec</span></a>
   </nav>
@@ -1041,6 +1041,29 @@ figcaption { font-size: 0.88rem; color: var(--muted); max-width: 46rem; }
     <div class="card"><h4>Refusals</h4><span>The refusal rate per writing step on a few hundred target messages. If it is high, the second model in N6 matters from day one.</span></div>
     <div class="card"><h4>Throughput</h4><span>Calls per minute at the account's rate limit, to check the target of 2,000 clusters in 2 hours.</span></div>
   </div>
+  <h3>First measurements, 13 and 14 Dec</h3>
+  <p>Nobody has labelled anything yet, so these compare models with each other and show the size of effects. They pass no gate.</p>
+  <div class="wide">
+    <table>
+      <thead><tr><th>What</th><th>Result</th></tr></thead>
+      <tbody>
+        <tr><td>Elephant 9B against Haiku 5.5 at low effort, 1,192 pairs of a daily run</td><td>Same answer on 93.5%; Elephant 0.25 s per decision, Haiku 1.1 s</td></tr>
+        <tr><td>The same on 1,158 pairs of a weekly run</td><td>Same answer on 96%: 96.4% on Ukrainian messages, 96.0% on Russian</td></tr>
+        <tr><td>Elephant on the original text against the English translation</td><td>Same answer on 96.6%</td></tr>
+        <tr><td>Elephant asked the same questions twice</td><td>1 answer of 1,192 changed</td></tr>
+        <tr><td>Members that state the old pipeline's narrative</td><td>39% on the daily run (median cluster 24 members), 19% on the weekly run (median 61)</td></tr>
+        <tr><td>Messages of other clusters that state it</td><td>0.3% to 0.5%</td></tr>
+        <tr><td>First naming trial, 12 weekly clusters</td><td>0 confirmed, 11 <code>low_coverage</code>, 1 <code>too_small</code>; median coverage 0.02, specificity 1.00</td></tr>
+        <tr><td>Haiku judging the trial's 339 confirmation pairs</td><td>Same answer as Elephant on 93.8%</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <ul>
+    <li><strong>The reader is not the problem:</strong> two unrelated models agree.</li>
+    <li><strong>The old pipeline's weekly clusters are broad:</strong> even its short, general narratives are stated by a fifth of a cluster's members.</li>
+    <li><strong>The agent's first sentences were too long and too narrow,</strong> 15 to 24 words where the rule allows 15. The loop now checks length in code.</li>
+    <li><strong>A model card's language tag did not predict behaviour.</strong> Elephant is tagged English and tracks Haiku on Ukrainian and Russian. No decision model near the top of the public index names either language, so models are chosen by testing on your messages.</li>
+  </ul>
   <p class="meta">A rough figure for the pilot, from token arithmetic and not from a measurement, is under $25, and System 1 on local hardware lowers it. The judge stays most of any bill; batch requests cost half and suit it. Prices per million tokens: Haiku 5.5 $0.10 in and $0.50 out; Sonnet 5.5 $2 in and $10 out.</p>
 
   <!-- 12 -->
@@ -1078,6 +1101,9 @@ figcaption { font-size: 0.88rem; color: var(--muted); max-width: 46rem; }
         <tr><td class="id">18</td><td><b>Query jobs</b></td><td>Billed to <code>prj-d-streaming-d0q0</code>; about $0.16 of the $5 spent so far</td><td><span class="chip decided">decided</span></td></tr>
         <tr><td class="id">19</td><td><b>Embeddings in production</b></td><td>Decided 14 Dec: topikit embeds with Jina v5 served by vLLM, and the agent reads those vectors through the manifest. For stored runs the importer will call the same server so its vectors match</td><td><span class="chip decided">decided</span></td></tr>
         <tr><td class="id">20</td><td><b>Serving decision models</b></td><td>Decided 14 Dec: vLLM in Docker on your GPU machine, with the image pinned by digest, the model by commit, and the port on loopback only</td><td><span class="chip decided">decided</span></td></tr>
+        <tr><td class="id">21</td><td><b>Several narratives in one cluster</b></td><td>Decided 14 Dec: the agent marks such a cluster (<code>two_claims</code> or <code>low_coverage</code>) with the members that did not fit, and does not split it. Re-clustering comes later and belongs to whoever owns the topikit run; that ownership is still to be designed</td><td><span class="chip decided">decided</span></td></tr>
+        <tr><td class="id">22</td><td><b>Which decision model</b></td><td>Decided 14 Dec: Elephant 9B stays until the loop is closed and people have reviewed its output</td><td><span class="chip decided">decided</span></td></tr>
+        <tr><td class="id">23</td><td><b>Languages</b></td><td>Decided 14 Dec: the decision model reads each message in its original language with the question in English; nothing is translated</td><td><span class="chip decided">decided</span></td></tr>
       </tbody>
     </table>
   </div>

@@ -566,6 +566,33 @@ One small run comes first, because these numbers are guesses until it is done:
 - **Refusals.** The refusal rate per writing step on a few hundred target messages.
 - **Throughput.** Calls per minute at the account's rate limit.
 
+### First measurements (13 and 14 Dec)
+
+Made with the reader comparison and the first naming trial. No person has labelled anything yet, so these
+compare models with each other and show sizes of effects; they pass no gate.
+
+| What | Result |
+|---|---|
+| Elephant 9B against Claude Haiku 5.5 (low effort), same question, 1,192 pairs of a daily run | Same answer on 93.5% (kappa 0.79); Elephant 0.25 s per decision, Haiku 1.1 s |
+| The same on 1,158 pairs of a weekly run | Same answer on 96% (kappa 0.80): 96.4% on Ukrainian messages (196), 96.0% on Russian (872) |
+| Elephant on the original text against the English translation | Same answer on 96.6% (kappa 0.89) |
+| Elephant asked the same questions twice | 1 answer of 1,192 changed; the chosen answer's probability moved by at most 0.024 |
+| Members that state the old pipeline's narrative | 39% (Elephant) and 32% (Haiku) on the daily run, median cluster 24 members; 19% and 21% on the weekly run, median 61 |
+| Messages of other clusters that state it | 0.3% to 0.5% |
+| First naming trial, 12 clusters of the weekly run | 0 confirmed, 11 `low_coverage`, 1 `too_small`; median coverage 0.02; specificity 1.00 |
+| Haiku judging the trial's 339 confirmation pairs | Same answer as Elephant on 93.8%; `states` for 12% against 7% |
+
+Three things follow. The reader is not the problem: two unrelated models agree. The old pipeline's weekly
+clusters are broad: even its short, general narratives are stated by a fifth of a cluster's members. And the
+agent's first sentences were too long and too narrow (15 to 24 words where F2 allows 15), which the loop now
+checks in code. The weekly run's messages are 78% Russian and 13% Ukrainian by a letter-based check; the daily
+run has no Ukrainian.
+
+Decision models near the top of the public index are documented as English where their cards state a language
+(Bison 31B, Mammoth 27B, Elephant 9B); none names Ukrainian or Russian. The documented multilingual ones are
+small and outside the top twelve (GLiNER2.5-multi-Decide, Julia-1, OpenJev). The card's language tag did not
+predict the measurement above, so models are chosen by testing on target messages, not by their cards.
+
 ### Experiments the harness must support
 
 | Question | Comparison | When |
@@ -669,6 +696,16 @@ Decided on 14 Dec 2026:
    model with sentence-transformers. The model is an encoder (built on EuroBERT), not a causal model.
 2. **Decision models are served with vLLM in Docker** on the owner's GPU machine: the image pinned by digest, the
    model by commit, the port on loopback only (`scripts/serve_decision_model.sh`).
+3. **A cluster that holds several narratives is marked, not split by the agent.** It ends as `two_claims` or
+   `low_coverage`, with the members that did not fit. Re-clustering comes later and belongs to whoever owns the
+   topikit run; the agent never starts one. Who that owner is, and how a re-clustered part comes back as a new
+   job, is still to be designed.
+4. **The decision model stays Elephant 9B** until the loop is closed and people have reviewed its output. Other
+   models are compared after that.
+5. **The decision model reads each message in its original language, with the question in English.** Nothing is
+   translated (measurements below, section 7).
+6. **topikit is run on the GPU machine with Jina v5 clustering embeddings** to judge the agent on the clusters it
+   will really receive.
 
 Proposed and not yet confirmed:
 
