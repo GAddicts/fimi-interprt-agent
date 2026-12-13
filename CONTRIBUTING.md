@@ -119,7 +119,7 @@ src/fimi_interprt_agent/
   comparison/             compare readers: questions.py builds items, agreement.py compares, report.py asks and writes
   manifests/              manifest of a clustering run: schema.py is the format, loading.py reads, writes and fingerprints it
   index/                  nearest-message search: search.py is pure numpy, loading.py builds the index from a manifest
-  embedders/              family: models that embed texts (hashing, sentence_transformers)
+  embedders/              family: models that embed texts (hashing, sentence_transformers, openai)
   sampling/               a cluster's sets: families.py groups duplicates, sets.py draws, figures.py sums up, report.py writes
   paths.py                repository paths, from the .project-root marker
 tests/                    mirrors src/ module by module
