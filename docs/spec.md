@@ -595,6 +595,29 @@ Decision models near the top of the public index are documented as English where
 small and outside the top twelve (GLiNER2.5-multi-Decide, Julia-1, OpenJev). The card's language tag did not
 predict the measurement above, so models are chosen by testing on target messages, not by their cards.
 
+### First look at the France data (14 Dec)
+
+The corpus is 11,209 media articles on the protests in France (1 Sep to 7 Nov 2026, 145 outlets, eight
+languages, 9,603 with full text) and 1,486,549 social posts of October 2026 in French and English. Counts only;
+nobody has labelled anything.
+
+| What | Result |
+|---|---|
+| topikit one-stage run on the 9,603 full-text articles, Jina v5 nano clustering embeddings | 190 clusters, 21% noise, about two minutes |
+| Clusters that are at least 95% one language | 144 of 190 (125 are one language only); they hold 70.5% of clustered articles |
+| An article's ten nearest neighbours share its language | 96%, where two random articles do 28%; 15% share its publication day |
+| Embedding variance explained by language alone | 25.8% |
+| Minority languages | Italian: 368 articles, one cluster; Spanish: 917 of 1,186 in one cluster; French: 4,575 in 118 clusters, median 21 |
+| Longest article | 68,256 characters; 46 are over 20,000, more than the decision model accepts with a question |
+| Engagement in the posts | No like, share or view counts. 910,269 replies, 31% with the parent in the archive; 190 posts have 100 or more replies |
+| Links in the posts | 20% carry one; 220,000 are short links that hide the target; 6,894 posts link to one of the 145 outlets, 3,329 to an article of the table |
+
+The clusters follow language, not content, so the same narrative in French and in Russian does not share a
+cluster. Part of it is real, since outlets in different languages cover different things. The propose, assign,
+select design does not need cross-language clusters, because a narrative is an English sentence and each text is
+judged in its own language against every candidate of its topic; that rests on the decision model reading the
+other six languages, which is measured only for Russian and Ukrainian.
+
 ### Experiments the harness must support
 
 | Question | Comparison | When |
@@ -720,6 +743,24 @@ Decided on 14 Dec 2026:
 10. **Coverage is a reported number, not a gate.** Each narrative is delivered with the share of its cluster that
     states it and with those messages; quotes, the summary and all counts come from them (F3, F32). A cluster
     marked for re-clustering goes there whole, not only the members that did not match (F29).
+11. **Narratives are found by propose, assign, select inside clusters.** System 2 proposes several candidate
+    claims per cluster from its on-topic members; System 1 assigns every on-topic text of the topic to the
+    candidates, across clusters; a small set that covers the texts is selected, and a candidate with little
+    support goes to review instead of being discarded (`docs/research-topic-modelling.md`). This replaces the
+    write, test, revise loop; the rows of section 5 that describe it are rewritten when the step lands.
+    Extracting claims before clustering is a measured experiment after this stage, not the first design.
+12. **The agent is a generic tool, and the analysis sits above it.** An analyst, a person or an agent, works
+    with topikit and this agent as tools. Topic lists, source groups, periods and research about a case are
+    inputs and stay out of this repository. The agent's main output is a table of which document states which
+    narrative; timelines, comparisons between sources and engagement are joins the analyst makes with the data's
+    own columns.
+13. **A second command matches a given list of narratives against any texts** (`match-narratives`), so that a
+    narrative found in one corpus can be traced in another. It is the assign step on its own.
+14. **A long text is read in passages.** The decision model accepts 16,384 tokens. A text longer than a set
+    length is split at paragraph boundaries and its verdict is its best passage's; the topic question reads the
+    first passage.
+15. **The corpus the agent is first used on is the France data** (below); the Ukraine weekly runs stay the
+    development set, because they are the only data with analyst decisions.
 
 Proposed and not yet confirmed:
 
@@ -729,6 +770,12 @@ Proposed and not yet confirmed:
 4. Sonnet 5.5 is the judge model; quotes stay in the original language with an English gloss.
 5. Evidence sentences are scored by System 1, and System 2 confirms every drop (F4, F5, F15).
 6. Background comes from Wikipedia and Wikidata first, by code; open web search is an experiment (F31).
+7. A cluster is dropped by its count of on-topic texts once System 1 has read every member, with no
+   confirmation by System 2. It would replace the second half of item 5: on a 12-message sample System 2
+   confirmed 23 of 25 drops of clusters the analysts had kept. The measurement of the count rule is running.
+8. A command that asks one closed question over a set of texts; the code exists and no command exposes it.
+9. For a corpus in several languages, topikit needs a larger multilingual embedding model or clustering per
+   language (see the France measurement in section 7); two larger models are being tested.
 
 Still assumed:
 

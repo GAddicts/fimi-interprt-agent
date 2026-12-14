@@ -1065,6 +1065,26 @@ figcaption { font-size: 0.88rem; color: var(--muted); max-width: 46rem; }
     <li><strong>The agent's first sentences were too long and too narrow,</strong> 15 to 24 words where the rule allows 15. The loop now checks length in code.</li>
     <li><strong>A model card's language tag did not predict behaviour.</strong> Elephant is tagged English and tracks Haiku on Ukrainian and Russian. No decision model near the top of the public index names either language, so models are chosen by testing on your messages.</li>
   </ul>
+  <h3>First look at the France data, 14 Dec</h3>
+  <p>The corpus is 11,209 media articles on the protests in France (1 Sep to 7 Nov 2026, 145 outlets, eight languages, 9,603 with full text) and 1,486,549 social posts of October 2026. Counts only; nobody has labelled anything.</p>
+  <div class="wide">
+    <table>
+      <thead><tr><th>What</th><th>Result</th></tr></thead>
+      <tbody>
+        <tr><td>topikit one-stage run on the 9,603 full-text articles, Jina v5 nano embeddings</td><td>190 clusters, 21% noise, about two minutes</td></tr>
+        <tr><td>Clusters that are at least 95% one language</td><td>144 of 190; they hold 70.5% of clustered articles</td></tr>
+        <tr><td>An article's ten nearest neighbours share its language</td><td>96%, where two random articles do 28%; 15% share its publication day</td></tr>
+        <tr><td>Minority languages</td><td>Italian: 368 articles, one cluster. Spanish: 917 of 1,186 in one cluster. French: 4,575 in 118 clusters</td></tr>
+        <tr><td>Longest article</td><td>68,256 characters; 46 are over 20,000, more than the decision model accepts with a question</td></tr>
+        <tr><td>Engagement in the posts</td><td>No like, share or view counts. 910,269 replies, 31% with the parent in the archive</td></tr>
+        <tr><td>Links in the posts</td><td>20% carry one; 220,000 are short links that hide the target; 3,329 posts link to an article of the table</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <ul>
+    <li><strong>The clusters follow language, not content,</strong> so the same narrative in French and in Russian does not share a cluster. Part of it is real: outlets in different languages cover different things.</li>
+    <li><strong>The propose, assign, select design does not need cross-language clusters:</strong> a narrative is an English sentence and each text is judged in its own language against every candidate of its topic. That rests on the decision model reading the other six languages, measured so far only for Russian and Ukrainian.</li>
+  </ul>
   <p class="meta">A rough figure for the pilot, from token arithmetic and not from a measurement, is under $25, and System 1 on local hardware lowers it. The judge stays most of any bill; batch requests cost half and suit it. Prices per million tokens: Haiku 5.5 $0.10 in and $0.50 out; Sonnet 5.5 $2 in and $10 out.</p>
 
   <!-- 12 -->
@@ -1110,6 +1130,11 @@ figcaption { font-size: 0.88rem; color: var(--muted); max-width: 46rem; }
         <tr><td class="id">26</td><td><b>Repository layout</b></td><td>Decided 14 Dec: the package is nested as <code>pipeline/</code> (inputs, models, steps), <code>evaluation/</code> and <code>cli/</code>, with <code>deploy/</code> at the top level for what is not Python. The HTTP service will be a top-level <code>api/</code> package when it is built</td><td><span class="chip decided">decided</span></td></tr>
         <tr><td class="id">27</td><td><b>Coverage</b></td><td>Decided 14 Dec: a reported number, not a gate. In real clusters even the narratives analysts accept are stated by about one member in seven. The decision model reads every member; each narrative is delivered with the share of its cluster that states it and with those messages, and quotes, the summary and all counts come from them</td><td><span class="chip decided">decided</span></td></tr>
         <tr><td class="id">28</td><td><b>Re-clustering</b></td><td>Decided 14 Dec: a cluster that holds more than its narrative is marked, and the whole cluster goes to re-clustering, not only the members that did not match. The agent never re-clusters; that belongs to whoever owns the topikit run</td><td><span class="chip decided">decided</span></td></tr>
+        <tr><td class="id">29</td><td><b>How narratives are found</b></td><td>Decided 14 Dec: propose, assign, select inside clusters. System 2 proposes several candidate claims per cluster from its on-topic members; System 1 assigns every on-topic text of the topic to the candidates, across clusters; a small set that covers the texts is selected, and a candidate with little support goes to review instead of being discarded. This replaces the write, test, revise loop. Extracting claims before clustering is a measured experiment after this stage</td><td><span class="chip decided">decided</span></td></tr>
+        <tr><td class="id">30</td><td><b>Generic tool</b></td><td>Decided 14 Dec: the agent stays a generic interpreter. An analyst, a person or an agent, works above it with topikit and this agent as tools. Topic lists, source groups, periods and case research are inputs and stay out of the repository. The main output is a table of which document states which narrative; timelines and comparisons are joins the analyst makes</td><td><span class="chip decided">decided</span></td></tr>
+        <tr><td class="id">31</td><td><b>Matching</b></td><td>Decided 14 Dec: a second command, <code>match-narratives</code>, matches a given list of narratives against any texts, so a narrative found in one corpus can be traced in another</td><td><span class="chip decided">decided</span></td></tr>
+        <tr><td class="id">32</td><td><b>Long texts</b></td><td>Decided 14 Dec: read in passages. The decision model accepts 16,384 tokens; a longer text is split at paragraph boundaries and its verdict is its best passage's</td><td><span class="chip decided">decided</span></td></tr>
+        <tr><td class="id">33</td><td><b>Corpus</b></td><td>Decided 14 Dec: the agent is first used on the France data; the Ukraine weekly runs stay the development set, because only they have analyst decisions</td><td><span class="chip decided">decided</span></td></tr>
       </tbody>
     </table>
   </div>
@@ -1121,6 +1146,9 @@ figcaption { font-size: 0.88rem; color: var(--muted); max-width: 46rem; }
     <li><strong>topikit's new step writes a manifest,</strong> and a job is identified by its content.</li>
     <li><strong>Evidence sentences are scored by System 1,</strong> and System 2 confirms every drop. <span class="chip d13">13 Dec</span></li>
     <li><strong>Background comes from Wikipedia and Wikidata first, fetched by code;</strong> open web search is an experiment. <span class="chip d13">13 Dec</span></li>
+    <li><strong>A cluster is dropped by its count of on-topic texts,</strong> once System 1 has read every member, with no confirmation by System 2. On a 12-message sample System 2 confirmed 23 of 25 drops of clusters the analysts had kept. The measurement is running.</li>
+    <li><strong>A command that asks one closed question over a set of texts.</strong> The code exists; no command exposes it.</li>
+    <li><strong>A larger multilingual embedding model for topikit, or clustering per language,</strong> for a corpus in several languages. Two larger models are being tested.</li>
   </ul>
   <p class="meta">Still standing from 9 Dec and not yet confirmed: Sonnet 5.5 as the judge, quotes in the original language with an English gloss, and Claude models called through the Anthropic SDK with a second client for self-hosted servers.</p>
   <h3>Open</h3>
