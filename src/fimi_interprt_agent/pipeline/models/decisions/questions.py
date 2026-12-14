@@ -23,13 +23,22 @@ def kind_question() -> Question:
     """
     return Question(
         name="kind",
-        instructions="What kind of claim does this sentence make?",
+        instructions="A sentence is given. Decide what kind of claim it is by "
+        "its main verb and its subject.",
         answers={
-            "framing": "it interprets: it gives a cause, blame, responsibility, "
-            "motive, evaluation, consequence or prediction, or says what events mean",
-            "statement": "it reports that a named person, organisation or "
-            "government said, claimed, accused, demanded or denied something",
-            "event": "it reports that a specific event happened or that a fact or "
-            "figure is the case, without interpreting it",
+            "statement": "the sentence is about a speech act: its main verb is a "
+            "verb of saying (says, claims, accuses, calls, urges, demands, denies, "
+            "warns, blames, announces) and its subject is a named person, "
+            "organisation or government. Example: 'The minister accuses the "
+            "opposition of inciting riots.'",
+            "framing": "the sentence itself asserts an interpretation in its own "
+            "voice, with no verb of saying: a cause, blame, responsibility, "
+            "motive, evaluation, consequence, prediction or what events mean. "
+            "Examples: 'The riots are the result of failed immigration policy.' "
+            "'The president wants the war to continue.' 'The army cannot win.'",
+            "event": "the sentence reports that a specific thing happened or that "
+            "a fact or figure is the case, without judging it. Examples: 'A fire "
+            "destroyed the town hall on Saturday.' 'Fuel prices rose by a fifth "
+            "this month.'",
         },
     )

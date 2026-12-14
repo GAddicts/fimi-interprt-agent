@@ -15,5 +15,5 @@ def test_kind_question_offers_framing_statement_and_event():
 
     assert (question.name, list(question.answers)) == (
         "kind",
-        ["framing", "statement", "event"],
+        ["statement", "framing", "event"],
     )
