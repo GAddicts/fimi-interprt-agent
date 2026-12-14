@@ -94,7 +94,7 @@ def place_cluster(
     texts: Mapping[str, str],
     taxonomy: Taxonomy,
     system_one: Decider[Any],
-    system_two: Decider[Any],
+    system_two: Decider[Any] | None,
     settings: PlacementConfig,
     concurrency: int,
 ) -> Placement:
@@ -105,8 +105,15 @@ def place_cluster(
     A cluster whose members System 1 answered none of is `unsure` without System
     2. A cluster with fewer on-topic families than `min_on_topic_texts` is
     dropped. A cluster whose System 2 call refuses or fails keeps System 1's topic
-    and is `unsure`.
+    and is `unsure`. Without `ask_system_two`, `system_two` is never called and a
+    cluster below the cutoff, in its topic or its subtopic, is `unsure` with System
+    1's answer.
+
+    Raises:
+        ValueError: `ask_system_two` is set but `system_two` is None.
     """
+    if settings.ask_system_two and system_two is None:
+        raise ValueError("ask_system_two is set but there is no System 2 decider")
     run = _Run(
         cluster_id=cluster_id,
         reading=reading,
@@ -130,7 +137,7 @@ class _Run:
     reading: Reading
     sample: Sequence[str]
     system_one: Decider[Any]
-    system_two: Decider[Any]
+    system_two: Decider[Any] | None
     settings: PlacementConfig
     concurrency: int
     start_s: float = field(factory=time.perf_counter)
@@ -167,6 +174,8 @@ class _Run:
             return self._drop(taxonomy)
         self.topic = choice.topic
         topics = steps.system_two_topics(choice, cutoff=self.settings.cutoff)
+        if topics is not None and not self.settings.ask_system_two:
+            return self.result("unsure")
         if topics is not None:
             shown = steps.system_two_messages(
                 self.reading.messages, limit=self.settings.messages_per_cluster
@@ -194,6 +203,9 @@ class _Run:
         if steps.stands(first, cutoff=self.settings.cutoff):
             self.subtopic = first.answer if first else None
             return self.result("placed")
+        if not self.settings.ask_system_two:
+            self.subtopic = first.answer if first else None
+            return self.result("unsure")
         second = self._ask_two(steps.join(self.sample), question)
         if second is None:
             return self.result("unsure")
@@ -226,6 +238,10 @@ class _Run:
 
     def _ask_two(self, state: str, question: Question) -> Decision | None:
         """Ask System 2 once about `state`; None when it refuses or fails."""
+        if self.system_two is None:
+            raise ValueError(
+                "a question for System 2 came up but there is no System 2 decider"
+            )
         (answer,) = asking.ask_all(self.system_two, [(state, question)], concurrency=1)
         self.system_two_calls += 1
         decision = answer.decision

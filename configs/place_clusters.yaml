@@ -1,7 +1,8 @@
 # Entry config of `fimi-interprt-agent-place-clusters`: values set below change every run of this repo.
 # Every setting with its default: defaults/place_clusters.yaml (generated).
 # The two deciders come from one group, each at its own key:
-# `decider@system_one=systemone decider@system_two=haiku` selects them.
+# `decider@system_one=systemone decider@system_two=haiku` selects them; System 2 is
+# built only with `placement.ask_system_two=true`.
 defaults:
   - defaults/place_clusters@_here_
   - decider@system_one: constant

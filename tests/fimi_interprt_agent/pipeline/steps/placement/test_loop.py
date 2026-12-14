@@ -4,6 +4,7 @@ import threading
 from collections import Counter
 from collections.abc import Mapping
 
+import pytest
 from attrs import define, field
 
 from fimi_interprt_agent.pipeline.inputs.taxonomies.schema import (
@@ -38,7 +39,9 @@ TAXONOMY = Taxonomy(
     ),
     noise=(NoiseCategory(id="sports", definition="match reports"),),
 )
-SETTINGS = PlacementConfig(messages_per_cluster=2, cutoff=0.5, min_on_topic_texts=2)
+SETTINGS = PlacementConfig(
+    messages_per_cluster=2, cutoff=0.5, min_on_topic_texts=2, ask_system_two=True
+)
 
 
 @define
@@ -83,7 +86,7 @@ FAMILIES = {"c": (Family("m1", ("m1", "m2")), Family("m3", ("m3",)))}
 TEXTS = {"m1": "t1", "m2": "t2", "m3": "t3", "m4": "t4"}
 
 
-def _place(system_one, system_two, *, families=FAMILIES):
+def _place(system_one, system_two, *, families=FAMILIES, settings=SETTINGS):
     reading = loop.read_members(
         families,
         TEXTS,
@@ -101,7 +104,7 @@ def _place(system_one, system_two, *, families=FAMILIES):
         taxonomy=TAXONOMY,
         system_one=system_one,
         system_two=system_two,
-        settings=SETTINGS,
+        settings=settings,
         concurrency=2,
     )
 
@@ -236,3 +239,46 @@ def test_tokens_add_up_over_both_systems():
     placement = _place(one, two)
 
     assert (placement.input_tokens, placement.system_two_input_tokens) == (6, 2)
+
+
+def test_small_lead_without_asking_system_two_is_unsure_with_system_one_topic():
+    one = _decider("one", top=0.4, topic="esc")
+    two = _decider("two")
+    settings = PlacementConfig(messages_per_cluster=2, cutoff=0.5, min_on_topic_texts=2)
+
+    placement = _place(one, two, settings=settings)
+
+    assert (placement.outcome, placement.topic, placement.system_one_topic) == (
+        "unsure",
+        "esc",
+        "esc",
+    )
+    assert (two.calls.total(), placement.system_two_calls) == (0, 0)
+
+
+def test_unsure_subtopic_without_asking_system_two_keeps_system_one_subtopic():
+    one = _decider("one", top=0.7, topic="mob", subtopic="law")
+    two = _decider("two", subtopic="tcc")
+    settings = PlacementConfig(messages_per_cluster=2, cutoff=0.5, min_on_topic_texts=2)
+
+    placement = _place(one, two, settings=settings)
+
+    assert (placement.outcome, placement.topic, placement.subtopic) == (
+        "unsure",
+        "mob",
+        "law",
+    )
+    assert two.calls.total() == 0
+
+
+def test_system_two_is_required_when_asking_is_on():
+    one = _decider("one", topic="esc")
+
+    with pytest.raises(ValueError, match="ask_system_two"):
+        _place(one, None)
+
+
+def test_asking_system_two_and_with_examples_default_to_off():
+    settings = PlacementConfig()
+
+    assert (settings.ask_system_two, settings.with_examples) == (False, False)

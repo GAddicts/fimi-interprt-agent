@@ -42,7 +42,7 @@ flowchart TD
         sreport2["pipeline/steps/support/report.py<br/>reads narratives and messages, writes assignments"]:::side
         taxonomies["pipeline/inputs/taxonomies/<br/>schema.py: taxonomy format; loading.py: reads it"]:::side
         psteps["pipeline/steps/placement/steps.py<br/>questions, member topics, drop and outcome rules"]:::pure
-        ploop["pipeline/steps/placement/loop.py<br/>reads every family with System 1, places clusters with System 2"]:::side
+        ploop["pipeline/steps/placement/loop.py<br/>reads every family with System 1, places clusters, asks System 2 only if set"]:::side
         preport["pipeline/steps/placement/report.py<br/>writes placements, member topics and summary"]:::side
         cli --> config
         cli --> paths
@@ -117,8 +117,9 @@ parsing in pure module functions. `placement` splits the same way: `steps.py` bu
 questions from a taxonomy and System 2's cluster-level topic question, gives each member its family
 representative's topic answer, chooses the cluster's topic from all its members (largest mean among the topics, its
 lead over the runner-up), counts its on-topic families and holds the drop and outcome rules; `loop.py` asks System 1
-about every family representative of every cluster in one pool of calls and System 2 once per cluster below the
-cutoff, with its on-topic messages, and `report.py` writes the placements and one row per member. The `cascade`
+about every family representative of every cluster in one pool of calls and, only with `placement.ask_system_two`, System 2 once per
+cluster below the cutoff, with its on-topic messages (else that cluster is `unsure`), and `report.py` writes
+the placements and one row per member. The `cascade`
 decider kind asks a first decider and passes the question to a second below its cutoff; `Decision.decided_by` records
 the kind that answered. `Decider.decide_all` asks several questions about one text; the `systemone` kind sends them
 in one call, which the decision model answers about seven times faster than one call per question.
@@ -166,7 +167,7 @@ configs/                  Hydra YAML; generated files say so in their first line
   run.yaml                entry config of fimi-interprt-agent-run: picks groups, holds this repo's choices
   compare_readers.yaml    entry config of fimi-interprt-agent-compare-readers
   name_clusters.yaml      entry config of fimi-interprt-agent-name-clusters
-  place_clusters.yaml     entry config of fimi-interprt-agent-place-clusters; picks two deciders, decider@system_one and decider@system_two
+  place_clusters.yaml     entry config of fimi-interprt-agent-place-clusters; picks two deciders, decider@system_one and decider@system_two (built only with placement.ask_system_two)
   match_narratives.yaml   entry config of fimi-interprt-agent-match-narratives; picks System 1 as decider@system_one
   defaults/<command>.yaml every setting of a command's schema with its default (generated)
   decider/<kind>.yaml     each decider kind with its defaults, selected by decider=<kind> (generated)

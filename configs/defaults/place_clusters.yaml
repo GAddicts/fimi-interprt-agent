@@ -27,10 +27,11 @@ sampling:
 
 placement:
   messages_per_cluster: 12  # caps the texts the noise and subtopic questions read (the reading set, else first members; System 1 each alone, System 2 all at once) and the on-topic family representatives System 2's topic question reads; System 1's topic question reads every family
-  cutoff: 0.5  # System 1's topic stands from this lead (top topic's mean probability minus the runner-up's, over the topics' summed means), its subtopic from this confidence (0: uniform, 1: certain); below, System 2 is asked
+  cutoff: 0.5  # System 1's topic stands from this lead (top topic's mean probability minus the runner-up's, over the topics' summed means), its subtopic from this confidence (0: uniform, 1: certain); below, see ask_system_two
+  ask_system_two: false  # true: System 2 chooses the topic of a cluster whose lead is below cutoff and the subtopic System 1 is unsure of; false: System 2 is never called and such a cluster keeps System 1's answer as unsure. Asking was measured on 91 clusters analysts reviewed: System 2 was asked about 23, corrected 1 and overturned 4 right topics, and System 1 alone agreed with the analysts on 76 of 91, against 73
   min_on_topic_texts: 5  # provisional; a cluster with fewer duplicate families whose representative's own top answer is a topic is dropped
   passage_chars: 6000  # the topic question reads a text up to the end of its first passage this long, cut at a paragraph or sentence end
-  with_examples: true  # true: a topic's answer in the topic questions gives its examples after its definition
+  with_examples: false  # true: a topic's answer in the topic questions gives its examples after its definition; on the measured run examples changed no result and made the question 2.5 times slower
 
 concurrency: 32  # System 1 calls at once
 limit_clusters: null  # place only the first N clusters by id; null: all

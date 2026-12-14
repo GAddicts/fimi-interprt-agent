@@ -56,10 +56,11 @@ def _write_manifest(folder):
     loading.write(manifest, folder / "manifest.json")
 
 
-def test_place_clusters_writes_one_row_per_cluster_and_a_summary(
+def test_place_clusters_runs_without_system_two_and_writes_one_row_per_cluster(
     tmp_path, monkeypatch, capsys
 ):
     monkeypatch.setattr(paths, "RUNS_DIR", tmp_path / "runs")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     _write_manifest(tmp_path)
     (tmp_path / "taxonomy.yaml").write_text(TAXONOMY, encoding="utf-8")
     with initialize_config_dir(str(paths.CONFIGS_DIR)):
@@ -70,8 +71,8 @@ def test_place_clusters_writes_one_row_per_cluster_and_a_summary(
                 f"root={tmp_path}",
                 f"taxonomy={tmp_path / 'taxonomy.yaml'}",
                 "run_name=trial",
+                "decider@system_two=haiku",
                 "system_one.answer=esc",
-                "system_two.answer=other",
                 "placement.messages_per_cluster=4",
                 "placement.min_on_topic_texts=1",
                 "sampling.min_families=2",
@@ -101,3 +102,4 @@ def test_place_clusters_writes_one_row_per_cluster_and_a_summary(
         True,
         True,
     )
+    assert "unsure clusters: 0" in out

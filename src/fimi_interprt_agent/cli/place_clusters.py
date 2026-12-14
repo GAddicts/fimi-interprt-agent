@@ -5,7 +5,11 @@ Usage:
     fimi-interprt-agent-place-clusters    # runs/stored_run/manifest.json, free kinds
     fimi-interprt-agent-place-clusters manifest=PATH taxonomy=PATH
         decider@system_one=systemone system_one.model=MODEL
-        decider@system_two=haiku run_name=trial    # one line
+        placement.ask_system_two=true decider@system_two=haiku run_name=trial
+                                               # one line
+
+System 2 is built, checked and called only with placement.ask_system_two=true; by
+default no key or System 2 setting is used.
 
 Writes runs/RUN_NAME/ with the resolved config, its provenance, placements.parquet,
 message_topics.parquet and summary.json.
@@ -69,11 +73,16 @@ def main(dict_cfg: DictConfig) -> None:
             "point manifest at a run whose messages table has cluster ids"
         )
     system_one = DeciderFactory.from_config(cfg.system_one)
-    system_two = DeciderFactory.from_config(cfg.system_two)
+    system_two = (
+        DeciderFactory.from_config(cfg.system_two)
+        if cfg.placement.ask_system_two
+        else None
+    )
     question = steps.topic_question(taxonomy, with_examples=cfg.placement.with_examples)
     first_text = texts[search.members(index, cluster_ids[0])[0]]
-    for key, decider in (("system_one", system_one), ("system_two", system_two)):
-        _check_decider(decider, key=key, text=first_text, question=question)
+    _check_decider(system_one, key="system_one", text=first_text, question=question)
+    if system_two is not None:
+        _check_decider(system_two, key="system_two", text=first_text, question=question)
 
     count = cfg.placement.messages_per_cluster
     samples: dict[str, list[str]] = {}
@@ -143,7 +152,7 @@ def main(dict_cfg: DictConfig) -> None:
         "place_clusters_finished",
         run_dir=str(run_dir),
         system_one=system_one.kind,
-        system_two=system_two.kind,
+        system_two=None if system_two is None else system_two.kind,
         clusters=len(placements),
         system_two_calls=summary.system_two_calls,
         elapsed_s=round(elapsed_s, 1),
@@ -151,6 +160,7 @@ def main(dict_cfg: DictConfig) -> None:
 
     outcomes = ", ".join(f"{n} {o}" for o, n in summary.clusters.items() if n)
     click.echo(f"{len(placements)} clusters: {outcomes}")
+    click.echo(f"unsure clusters: {summary.clusters['unsure']}")
     alone = summary.system_one_only_share
     on_topic = summary.on_topic_share
     click.echo(

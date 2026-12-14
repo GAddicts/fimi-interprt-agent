@@ -45,8 +45,17 @@ class PlacementConfig(Schema):
         le=1,
         description="System 1's topic stands from this lead (top topic's mean "
         "probability minus the runner-up's, over the topics' summed means), its "
-        "subtopic from this confidence (0: uniform, 1: certain); below, System 2 "
-        "is asked",
+        "subtopic from this confidence (0: uniform, 1: certain); below, see "
+        "ask_system_two",
+    )
+    ask_system_two: bool = Field(
+        default=False,
+        description="true: System 2 chooses the topic of a cluster whose lead is "
+        "below cutoff and the subtopic System 1 is unsure of; false: System 2 is "
+        "never called and such a cluster keeps System 1's answer as unsure. "
+        "Asking was measured on 91 clusters analysts reviewed: System 2 was asked "
+        "about 23, corrected 1 and overturned 4 right topics, and System 1 alone "
+        "agreed with the analysts on 76 of 91, against 73",
     )
     min_on_topic_texts: PositiveInt = Field(
         default=5,
@@ -59,9 +68,10 @@ class PlacementConfig(Schema):
         "passage this long, cut at a paragraph or sentence end",
     )
     with_examples: bool = Field(
-        default=True,
+        default=False,
         description="true: a topic's answer in the topic questions gives its "
-        "examples after its definition",
+        "examples after its definition; on the measured run examples changed no "
+        "result and made the question 2.5 times slower",
     )
 
 
