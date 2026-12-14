@@ -21,6 +21,7 @@ from fimi_interprt_agent.pipeline.steps.naming.steps import (
 from fimi_interprt_agent.pipeline.steps.sampling.families import Family
 from fimi_interprt_agent.pipeline.steps.support.steps import (
     Assignment,
+    Candidate,
     Confirmation,
     SupportConfig,
     Unit,
@@ -428,6 +429,47 @@ def test_a_candidate_goes_on_once_its_sample_reaches_the_least_support():
     found = steps.find_going_on(rest, sample, settings=SupportConfig())
 
     assert found == ["x"]
+
+
+def _pairs(groups) -> list[tuple[str, str]]:
+    return sorted(
+        (c.id, u.representative_id)
+        for candidates, units in groups
+        for c in candidates
+        for u in units
+    )
+
+
+def test_text_groups_put_units_lacked_by_the_same_candidates_together():
+    units = _units(4)
+    x, y, z = (Candidate(i, i, "t") for i in "xyz")
+
+    found = steps.text_groups([(x, units), (y, units[1:3]), (z, [])])
+
+    assert found == [
+        ([x], [units[0], units[3]]),
+        ([x, y], [units[1], units[2]]),
+    ]
+
+
+def test_text_groups_cover_every_pair_once_when_each_sample_differs():
+    units = _units(300)
+    settings = SupportConfig(stage_b_sample_share=0.1)
+    lacking = [
+        (
+            Candidate(f"n{k}", f"n{k}", "t"),
+            steps.split_sample(
+                units[k * 20 :], settings=settings, rng=np.random.default_rng(k)
+            )[0],
+        )
+        for k in range(5)
+    ]
+
+    found = steps.text_groups(lacking)
+
+    assert _pairs(found) == _pairs([([c], us) for c, us in lacking])
+    assert len({tuple(c.id for c in cs) for cs, _ in found}) == len(found)
+    assert all(sorted(us, key=units.index) == us for _, us in found)
 
 
 def test_only_scopes_whose_stored_fingerprint_is_equal_are_resumed():

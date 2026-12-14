@@ -134,7 +134,7 @@ run whose estimate of decisions is too large, runs the greedy cover among the ca
 `steps.py` forms the scopes (a placed topic's clusters, or each cluster alone), chooses the texts a proposal shows and
 builds the writer's requests and the run's figures, and `loop.py`, for one scope, asks the writer for candidates per
 cluster and round, asking again when a sentence is off length or attributes the claim and recording each call by
-message id, never by text, has System 1 give each new candidate its kind (framing, statement or event), has `support` compare each new candidate with the texts of its cluster's neighbourhood (the clusters of the scope with the nearest centroids), lets `support` select, compares each picked candidate with the rest of the scope and the selected ones with the scope's texts in no cluster;
+message id, never by text, has System 1 give each new candidate its kind (framing, statement or event), has `support` compare each new candidate with the texts of its cluster's neighbourhood (the clusters of the scope with the nearest centroids), lets `support` select, compares each picked candidate with the rest of the scope, each passage asked about every pick that lacks its text in one call (`steps.py`'s `text_groups`), and the selected ones with the scope's texts in no cluster;
 `report.py` reads the prompt, the phrase list and a placement run and writes the results. A `writers` kind is effectful like a `decisions` kind, with its request building and reply
 parsing in pure module functions. `placement` splits the same way: `steps.py` builds the topic, noise and subtopic
 questions from a taxonomy and System 2's cluster-level topic question, gives each member its family

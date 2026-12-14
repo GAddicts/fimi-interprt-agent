@@ -529,3 +529,35 @@ def test_the_budget_bounds_the_sample_and_the_rest_together():
     assert result.decisions.stage_a + result.decisions.stage_b <= budget
     assert result.incomplete == frozenset({"a-r1-1"})
     assert result.sampled == frozenset({"b-r1-1"})
+
+
+@define
+class CountingDecider(KeywordDecider):
+    """`KeywordDecider` that counts the calls of its batch method."""
+
+    batches: list[int] = field(factory=list)
+
+    def decide_all(self, state: str, questions) -> list[Decision]:
+        self.batches.append(len(questions))
+        return super().decide_all(state, questions)
+
+
+def _one_group_per_candidate(lacking):
+    return [([candidate], list(units)) for candidate, units in lacking if units]
+
+
+def test_stage_b_asks_each_text_once_about_every_pick_that_lacks_it(monkeypatch):
+    # The picks of a and b both lack z's 200 texts; z's pick lacks a1 and a2.
+    texts = _wide("plain")
+    scope = _scoped(WIDE_NEIGHBOURS, texts=texts)
+    by_text = CountingDecider(DeciderConfig(kind="keyword"))
+    by_candidate = CountingDecider(DeciderConfig(kind="keyword"))
+
+    result = _name_scoped(scope, texts=texts, decider=by_text)
+    monkeypatch.setattr(steps, "text_groups", _one_group_per_candidate)
+    before = _name_scoped(scope, texts=texts, decider=by_candidate)
+
+    assert (result.assignments, len(by_candidate.batches) - len(by_text.batches)) == (
+        before.assignments,
+        200,
+    )

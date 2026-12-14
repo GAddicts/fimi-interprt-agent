@@ -403,6 +403,31 @@ def find_going_on(
     ]
 
 
+def text_groups(
+    lacking: Sequence[tuple[Candidate, Sequence[Unit]]],
+) -> list[tuple[list[Candidate], list[Unit]]]:
+    """Return the groups that ask each text about every candidate that lacks it.
+
+    `lacking` pairs each candidate with the units it still has to be compared
+    with, each list in scope order and free of repeats. Units lacked by the same
+    candidates form one group, so `assign_groups` asks each passage about all of
+    them in its calls. Groups come in the order of their first unit, candidates
+    in the order of `lacking`, units in scope order; every (candidate, unit) pair
+    is in exactly one group.
+    """
+    units: dict[str, Unit] = {}
+    askers: dict[str, list[Candidate]] = {}
+    for candidate, lacked in lacking:
+        for unit in lacked:
+            units.setdefault(unit.representative_id, unit)
+            askers.setdefault(unit.representative_id, []).append(candidate)
+    groups: dict[tuple[str, ...], tuple[list[Candidate], list[Unit]]] = {}
+    for rep, candidates in askers.items():
+        key = tuple(c.id for c in candidates)
+        groups.setdefault(key, (candidates, []))[1].append(units[rep])
+    return list(groups.values())
+
+
 # Support settings that change what a run may spend or what confirmation asks,
 # never what naming one scope finds.
 _NOT_NAMING = frozenset(

@@ -361,7 +361,7 @@ class _Run:
             sorted(picked, key=lambda i: -len(support.get(i, frozenset()))),
             {i: self._cost(units) for i, units in first.items()},
         )
-        groups = [([by_id[i]], first[i]) for i in picked if i in chosen and first[i]]
+        lacking = [(by_id[i], first[i]) for i in picked if i in chosen]
         kinds = self.kind_map()
         log.info(
             "scope_picked",
@@ -374,10 +374,10 @@ class _Run:
                         units, self.texts, settings=self.support
                     ).values()
                 )
-                for _, units in groups
+                for _, units in lacking
             ),
         )
-        self._assign("stage_b", groups)
+        self._ask_by_text(lacking)
         if self.support.samples_first:
             self._ask_rest(picked, chosen, rest)
         return picked
@@ -403,7 +403,7 @@ class _Run:
             {i: self._cost(rest[i]) for i in going},
         )
         by_id = {c.id: c for c in self.candidates}
-        self._assign("stage_b", [([by_id[i]], rest[i]) for i in going if i in taken])
+        self._ask_by_text([(by_id[i], rest[i]) for i in going if i in taken])
         log.info(
             "stage_b_sampled",
             scope=self.scope.id,
@@ -473,11 +473,28 @@ class _Run:
         if kept:
             self._assign("unclustered", [(kept, self.scope.unclustered)])
 
+    def _ask_by_text(self, lacking: Sequence[tuple[Candidate, Sequence[Unit]]]) -> None:
+        """Compare each candidate with the units it lacks (stage B), text by text.
+
+        Each passage is asked about every candidate that lacks its text; the
+        verdicts are kept by candidate, then unit, as `lacking` lists them.
+        """
+        rank = {
+            (candidate.id, unit.representative_id): n
+            for n, (candidate, unit) in enumerate(
+                (c, u) for c, units in lacking for u in units
+            )
+        }
+        self._assign("stage_b", steps.text_groups(lacking), rank=rank)
+
     def _assign(
         self,
         stage: Stage,
         groups: Sequence[tuple[Sequence[Candidate], Sequence[Unit]]],
+        *,
+        rank: Mapping[tuple[str, str], int] | None = None,
     ) -> None:
+        """Ask System 1 about `groups`; `rank`, if given, orders the verdicts."""
         start_s = time.perf_counter()
         found = support_loop.assign_groups(
             groups,
@@ -486,6 +503,8 @@ class _Run:
             settings=self.support,
             concurrency=self.concurrency,
         )
+        if rank is not None:
+            found.sort(key=lambda a: rank[(a.narrative_id, a.representative_id)])
         self.assignments.extend(found)
         self.stages[stage].extend(found)
         self.assign_elapsed_s += time.perf_counter() - start_s
