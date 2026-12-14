@@ -1,0 +1,13 @@
+# Entry config of `fimi-interprt-agent-match-narratives`: values set below change every run of this repo.
+# Every setting with its default: defaults/match_narratives.yaml (generated).
+# `decider@system_one=systemone system_one.model=MODEL` selects System 1.
+defaults:
+  - defaults/match_narratives@_here_
+  - decider@system_one: constant
+  - hydra: default
+  - _self_
+
+# The narratives a `name-clusters` run named `narratives` writes.
+narratives: ${oc.env:PROJECT_ROOT}/runs/narratives/narratives.parquet
+# The messages table `scripts/import_stored_run.py` writes.
+messages: ${oc.env:PROJECT_ROOT}/runs/stored_run/messages.parquet

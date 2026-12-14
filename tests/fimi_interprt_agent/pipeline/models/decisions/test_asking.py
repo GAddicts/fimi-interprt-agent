@@ -45,3 +45,24 @@ def test_answers_keep_pair_order_with_refusals_and_failures_as_statuses():
         ("failed", None, "timeout"),
         ("answered", "unrelated", ""),
     ]
+
+
+def test_a_batch_refusal_or_failure_becomes_the_status_of_each_of_its_answers():
+    question = states_question("n")
+
+    answers = asking.ask_batches(
+        EchoDecider(DeciderConfig(kind="echo")),
+        [
+            ("states", [question, question]),
+            ("refuse", [question]),
+            ("fail", [question]),
+        ],
+        concurrency=2,
+    )
+
+    assert [[a.status for a in batch] for batch in answers] == [
+        ["answered", "answered"],
+        ["refused"],
+        ["failed"],
+    ]
+    assert answers[0][1].decision is not None

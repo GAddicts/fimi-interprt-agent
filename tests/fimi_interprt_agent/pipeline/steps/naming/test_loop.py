@@ -1,9 +1,7 @@
-"""Naming one cluster: tests, revisions, confirmation, second claims, stops, trace."""
-
-import json
+"""Naming one scope: proposals per cluster and round, assignment across the scope."""
 
 import numpy as np
-from attrs import asdict, define, evolve, field
+from attrs import define, field
 
 from fimi_interprt_agent.pipeline.models.decisions.base import (
     Decider,
@@ -12,11 +10,11 @@ from fimi_interprt_agent.pipeline.models.decisions.base import (
     Question,
 )
 from fimi_interprt_agent.pipeline.models.writers.base import (
+    WriteFailed,
     Writer,
     WriterConfig,
     WriteRefused,
     WriteRequest,
-    WriterFactory,
     Written,
 )
 from fimi_interprt_agent.pipeline.steps.naming import loop, steps
@@ -24,26 +22,152 @@ from fimi_interprt_agent.pipeline.steps.naming.steps import (
     NamingConfig,
     Prompt,
     Prompts,
+    Scope,
+    ScopeCluster,
 )
-from fimi_interprt_agent.pipeline.steps.sampling.sets import SampleSets
+from fimi_interprt_agent.pipeline.steps.support.steps import SupportConfig, Unit
 
-PROMPTS = Prompts(
-    name=Prompt(name="name", text="name it", version="n1"),
-    revise=Prompt(name="revise", text="revise it", version="r1"),
-    second_claim=Prompt(name="second_claim", text="name the rest", version="s1"),
-    attribution=(),
+PROMPTS = Prompts(propose=Prompt("propose", "propose", "p1"), attribution=())
+NAMING = NamingConfig(
+    sample_size=4, rounds=2, min_uncovered=2, min_words=1, length_retries=0
 )
+SUPPORT = SupportConfig(min_support_texts=1, min_gain=1, generic_share=1.0)
 
 
 @define
-class KeywordReader(Decider[DeciderConfig]):
-    """Reader that says a text states a sentence when they share a word."""
+class KeywordDecider(Decider[DeciderConfig]):
+    """Decider that says a text states a narrative when they share a word."""
 
     def decide(self, state: str, question: Question) -> Decision:
         sentence = question.instructions.split('"')[1]
         answer = "states" if set(sentence.split()) & set(state.split()) else "unrelated"
         probabilities = {name: float(name == answer) for name in question.answers}
-        return Decision(answer, probabilities, 1.0, input_tokens=3, output_tokens=1)
+        return Decision(answer, probabilities, 1.0, input_tokens=1, output_tokens=1)
+
+
+@define
+class EchoWriter(Writer[WriterConfig]):
+    """Writer that proposes the first word of each shown text, and keeps requests.
+
+    It fails every request that shows a text holding `fail`.
+    """
+
+    requests: list[WriteRequest] = field(factory=list)
+
+    def write(self, request: WriteRequest) -> Written:
+        self.requests.append(request)
+        if "fail" in request.user:
+            raise WriteFailed("bad reply")
+        firsts = [
+            line for line in request.user.splitlines() if line and line[0] != "<"
+        ][:-1]
+        claims = sorted({line.split()[0] for line in firsts})[:1]
+        return Written({"narratives": claims}, input_tokens=4, output_tokens=2)
+
+
+TEXTS = {
+    "a1": "alpha one",
+    "a2": "alpha two",
+    "a3": "gamma three",
+    "a4": "gamma four",
+    "b1": "beta one",
+    "b2": "alpha five",
+}
+
+
+def _scope(**texts: str) -> Scope:
+    clusters = {}
+    for rep in texts:
+        clusters.setdefault(rep[0], []).append(Unit(rep, (rep,), rep[0]))
+    return Scope(
+        "t",
+        tuple(
+            ScopeCluster(cid, tuple(units), (), members=len(units))
+            for cid, units in sorted(clusters.items())
+        ),
+    )
+
+
+def _name(scope: Scope, texts, writer: Writer, naming=NAMING, prompts=PROMPTS):
+    return loop.name_scope(
+        scope,
+        texts,
+        writer=writer,
+        decider=KeywordDecider(DeciderConfig(kind="keyword")),
+        prompts=prompts,
+        naming=naming,
+        support=SUPPORT,
+        info={},
+        with_sources=False,
+        concurrency=2,
+        rngs={c: np.random.default_rng(0) for c in ("a", "b")},
+    )
+
+
+def test_every_text_of_the_scope_is_assigned_to_every_clusters_candidates():
+    result = _name(_scope(**TEXTS), TEXTS, EchoWriter(WriterConfig(kind="echo")))
+
+    round_one = [c for c in result.candidates if c.round == 1]
+    assert [(c.cluster_id, c.sentence) for c in round_one] == [
+        ("a", "alpha"),
+        ("b", "alpha"),
+    ]
+    alpha_b = [a for a in result.assignments if a.narrative_id == "b-r1-1"]
+    assert sorted(a.representative_id for a in alpha_b if a.supports) == [
+        "a1",
+        "a2",
+        "b2",
+    ]
+    assert result.figures["b-r1-1"].clusters == 2
+
+
+def test_the_second_round_proposes_only_from_uncovered_families():
+    writer = EchoWriter(WriterConfig(kind="echo"))
+
+    result = _name(_scope(**TEXTS), TEXTS, writer)
+
+    second = [t for t in result.trace if t.round == 2]
+    assert [(t.cluster_id, sorted(t.message_ids)) for t in second] == [
+        ("a", ["a3", "a4"])
+    ]
+    assert [c.sentence for c in result.candidates if c.round == 2] == ["gamma"]
+
+
+def test_a_failed_writer_call_marks_its_round_and_the_loop_goes_on():
+    texts = {**TEXTS, "a1": "fail one", "a2": "fail two"}
+    naming = NamingConfig(sample_size=4, rounds=1, min_words=1, length_retries=0)
+
+    result = _name(
+        _scope(**texts), texts, EchoWriter(WriterConfig(kind="echo")), naming
+    )
+
+    assert [(p.cluster_id, p.status) for p in result.proposals] == [
+        ("a", "failed"),
+        ("b", "proposed"),
+    ]
+    assert [c.cluster_id for c in result.candidates] == ["b"]
+    assert result.trace[0].status == "failed"
+
+
+def test_a_cluster_with_one_text_proposes_nothing():
+    texts = {"a1": "alpha one", "b1": "beta one", "b2": "beta two"}
+
+    result = _name(_scope(**texts), texts, EchoWriter(WriterConfig(kind="echo")))
+
+    assert result.proposals[0].status == "too_few"
+
+
+@define
+class RepliesWriter(Writer[WriterConfig]):
+    """Writer that returns its claim lists in turn, the last one again after."""
+
+    replies: list[list[str]]
+    calls: int = 0
+
+    def write(self, request: WriteRequest) -> Written:
+        self.calls += 1
+        claims = self.replies[min(self.calls, len(self.replies)) - 1]
+        return Written({"narratives": claims}, input_tokens=4, output_tokens=2)
 
 
 @define
@@ -54,300 +178,70 @@ class RefusingWriter(Writer[WriterConfig]):
         raise WriteRefused("bio")
 
 
-@define
-class RecordingWriter(Writer[WriterConfig]):
-    """Writer that returns its sentences in turn and keeps each request."""
-
-    sentences: list[str]
-    requests: list[WriteRequest] = field(factory=list)
-
-    def write(self, request: WriteRequest) -> Written:
-        self.requests.append(request)
-        sentence = self.sentences[min(len(self.requests), len(self.sentences)) - 1]
-        return Written({"narrative": sentence}, input_tokens=5, output_tokens=2)
+ONE_CLUSTER = {"a1": "alpha one", "a2": "alpha two"}
+LENGTH = NamingConfig(sample_size=4, rounds=1, min_words=2, length_retries=2)
 
 
-def _recording(*sentences: str) -> RecordingWriter:
-    return RecordingWriter(WriterConfig(kind="recording"), list(sentences))
+def _replies(*replies: list[str]) -> RepliesWriter:
+    return RepliesWriter(WriterConfig(kind="replies"), list(replies))
 
 
-def _ids(prefix: str, n: int) -> tuple[str, ...]:
-    return tuple(f"{prefix}{i:02d}" for i in range(n))
-
-
-def _cluster(
-    *,
-    revise: dict[str, str],
-    confirm: dict[str, str],
-    status: str = "sampled",
-) -> tuple[SampleSets, dict[str, str]]:
-    """Return sets with 5 reading members and 10 far messages, and every text."""
-    texts = {
-        **{m: f"alpha {m}" for m in _ids("read", 5)},
-        **{f: f"gamma {f}" for f in _ids("far", 10)},
-        **revise,
-        **confirm,
-    }
-    sets = SampleSets(
-        cluster_id="c1",
-        status=status,  # pyright: ignore[reportArgumentType]
-        families=40,
-        reading=_ids("read", 5),
-        revise=tuple(sorted(revise)),
-        confirm=tuple(sorted(confirm)),
-        far=_ids("far", 10),
-    )
-    return sets, texts
-
-
-def _members(prefix: str, n: int, word: str) -> dict[str, str]:
-    return {m: f"{word} {m}" for m in _ids(prefix, n)}
-
-
-def _name(
-    sets,
-    texts,
-    *replies: str,
-    writer: Writer | None = None,
-    prompts: Prompts = PROMPTS,
-    **settings,
-):
-    """Name the cluster; one-word sentences pass the length check unless overridden."""
-    if writer is None:
-        writer = WriterFactory.from_config(
-            {"kind": "scripted", "replies": [{"narrative": r} for r in replies]}
-        )
-    return loop.name_cluster(
-        sets,
-        texts,
-        writer=writer,
-        reader=KeywordReader(DeciderConfig(kind="keyword")),
-        prompts=prompts,
-        settings=NamingConfig(**{"min_words": 1, **settings}),
-        concurrency=4,
-        rng=np.random.default_rng(0),
+def test_an_off_length_claim_is_asked_again_and_the_retry_is_traced():
+    result = _name(
+        _scope(**ONE_CLUSTER),
+        ONE_CLUSTER,
+        _replies(["alpha"], ["alpha one"]),
+        LENGTH,
     )
 
+    assert [t.retry for t in result.trace] == [None, "length"]
+    assert [c.sentence for c in result.candidates] == ["alpha one"]
 
-def _coherent_cluster():
-    return _cluster(
-        revise=_members("rev", 10, "alpha"), confirm=_members("con", 20, "alpha")
+
+def test_an_attributing_claim_is_asked_again_once_and_the_last_kept():
+    prompts = steps.Prompts(
+        propose=PROMPTS.propose, attribution=steps.parse_phrases("propaganda\n")
     )
-
-
-def test_cluster_whose_first_sentence_passes_is_confirmed_without_revision():
-    sets, texts = _coherent_cluster()
-
-    result = _name(sets, texts, "alpha")
-
-    assert (result.outcome, result.narrative, result.revisions) == (
-        "confirmed",
-        "alpha",
-        0,
-    )
-    assert result.coverage is not None
-    assert (result.coverage.share, result.coverage.count) == (1.0, 20)
-    assert result.specificity is not None
-    assert result.specificity.share == 1.0
-    assert result.model_calls == 1 + 20 + 20
-
-
-def test_revision_turns_failing_sentence_into_passing_one():
-    sets, texts = _coherent_cluster()
-
-    result = _name(sets, texts, "alpha gamma", "alpha")
-
-    assert (result.outcome, result.narrative, result.revisions) == (
-        "confirmed",
-        "alpha",
-        1,
-    )
-    revise = [r for r in result.trace if r.step == "revise"]
-    assert revise[0].prompt_version == "r1"
-    assert set(revise[0].message_ids) == set(sets.far)
-
-
-def test_exhausted_revisions_keep_best_candidate():
-    sets, texts = _coherent_cluster()
-
-    result = _name(sets, texts, "gamma", "delta", "alpha gamma")
-
-    assert (result.revisions, result.narrative) == (2, "delta")
-    assert result.specificity is not None
-    assert result.specificity.share == 1.0
-
-
-def test_one_test_set_cluster_skips_test_and_asks_far_set_at_confirmation():
-    sets, texts = _cluster(
-        revise={}, confirm=_members("con", 20, "alpha"), status="one_test_set"
-    )
-
-    result = _name(sets, texts, "alpha")
-
-    assert result.outcome == "confirmed"
-    assert {record.step for record in result.trace} == {"name", "confirm"}
-    assert result.specificity is not None
-    assert result.specificity.count == 10
-
-
-def test_too_small_cluster_makes_no_call():
-    sets = SampleSets(cluster_id="c1", status="too_small", families=3)
-
-    result = _name(sets, {}, "alpha")
-
-    assert (result.outcome, result.model_calls, result.narrative) == (
-        "too_small",
-        0,
-        None,
-    )
-
-
-def test_failed_confirmation_with_coherent_rejected_group_ends_with_two_claims():
-    confirm = {**_members("con", 10, "alpha"), **_members("oth", 10, "beta")}
-    sets, texts = _cluster(revise=_members("rev", 10, "alpha"), confirm=confirm)
-
-    result = _name(sets, texts, "alpha", "beta")
-
-    assert (result.outcome, result.narrative, result.second_narrative) == (
-        "two_claims",
-        "alpha",
-        "beta",
-    )
-
-
-def test_failed_confirmation_with_incoherent_rejected_group_ends_low_coverage():
-    scattered = {m: f"word{i} {m}" for i, m in enumerate(_ids("oth", 10))}
-    confirm = {**_members("con", 10, "alpha"), **scattered}
-    sets, texts = _cluster(revise=_members("rev", 10, "alpha"), confirm=confirm)
-
-    result = _name(sets, texts, "alpha", "beta")
-
-    assert (result.outcome, result.second_narrative) == ("low_coverage", None)
-    assert any(record.step == "second_test" for record in result.trace)
-
-
-def test_writer_refusal_ends_cluster_as_refused():
-    sets, texts = _coherent_cluster()
-
-    result = _name(sets, texts, writer=RefusingWriter(WriterConfig(kind="refusing")))
-
-    assert (result.outcome, result.narrative) == ("refused", None)
-    assert [(r.status, r.detail) for r in result.trace] == [("refused", "bio")]
-
-
-def test_call_budget_ends_cluster_with_best_sentence_so_far():
-    sets, texts = _coherent_cluster()
-
-    result = _name(sets, texts, "alpha", max_calls_per_cluster=30)
-
-    assert (result.outcome, result.narrative, result.coverage) == (
-        "budget",
-        "alpha",
-        None,
-    )
-    assert result.model_calls == 21
-
-
-def test_trace_holds_message_ids_and_never_a_text():
-    revise = {m: f"alpha secret{m}" for m in _ids("rev", 10)}
-    confirm = {m: f"alpha secret{m}" for m in _ids("con", 20)}
-    sets, texts = _cluster(revise=revise, confirm=confirm)
-
-    result = _name(sets, texts, "alpha")
-
-    dumped = json.dumps([asdict(record) for record in result.trace])
-    assert "secret" not in dumped
-    assert "alpha read00" not in dumped
-    shown = {m for record in result.trace for m in record.message_ids}
-    assert shown == {*sets.reading, *sets.revise, *sets.confirm, *sets.far}
-
-
-def _writes(result):
-    return [(r.step, r.retry, r.narrative) for r in result.trace if r.is_write]
-
-
-def test_too_long_sentence_is_asked_again_and_retry_is_traced_and_counted():
-    sets, texts = _coherent_cluster()
-    writer = _recording("alpha one two three", "alpha")
-
-    result = _name(sets, texts, writer=writer, max_words=2)
-
-    assert _writes(result) == [
-        ("name", None, "alpha one two three"),
-        ("name", "length", "alpha"),
-    ]
-    assert writer.requests[1].user.startswith(writer.requests[0].user)
-    assert "It has 4 words; the sentence must have 1 to 2 words." in (
-        writer.requests[1].user
-    )
-    assert result.model_calls == 2 + 20 + 20
-    assert result.check is not None
-    assert (result.narrative, result.check.length_ok) == ("alpha", True)
-
-
-def test_length_retry_counts_toward_call_budget():
-    sets, texts = _coherent_cluster()
 
     result = _name(
-        sets,
-        texts,
-        writer=_recording("alpha one two three", "alpha"),
-        max_words=2,
-        max_calls_per_cluster=21,
+        _scope(**ONE_CLUSTER),
+        ONE_CLUSTER,
+        _replies(["alpha propaganda"]),
+        LENGTH,
+        prompts,
     )
 
-    assert (result.outcome, result.model_calls) == ("budget", 2)
+    assert [t.retry for t in result.trace] == [None, "attribution"]
+    assert [c.sentence for c in result.candidates] == ["alpha propaganda"]
 
 
-def test_exhausted_length_retries_keep_last_sentence_with_length_not_ok():
-    sets, texts = _coherent_cluster()
-    writer = _recording("alpha one two", "alpha two three", "alpha three four")
+def test_retries_count_toward_the_call_budget_which_ends_the_round():
+    naming = NamingConfig(
+        sample_size=4, rounds=1, min_words=2, length_retries=2, max_calls_per_cluster=2
+    )
 
-    result = _name(sets, texts, writer=writer, max_words=2, length_retries=2)
+    result = _name(_scope(**ONE_CLUSTER), ONE_CLUSTER, _replies(["alpha"]), naming)
 
-    assert [retry for _, retry, _ in _writes(result)] == [None, "length", "length"]
-    assert result.check is not None
-    assert (result.outcome, result.narrative) == ("confirmed", "alpha three four")
-    assert (result.check.words, result.check.length_ok) == (3, False)
-
-
-def test_attributing_sentence_is_asked_again_once_then_kept_and_flagged():
-    sets, texts = _coherent_cluster()
-    prompts = evolve(PROMPTS, attribution=steps.parse_phrases("propaganda"))
-    writer = _recording("alpha propaganda", "alpha Propaganda again")
-
-    result = _name(sets, texts, writer=writer, prompts=prompts)
-
-    assert _writes(result) == [
-        ("name", None, "alpha propaganda"),
-        ("name", "attribution", "alpha Propaganda again"),
-    ]
-    assert 'It contains "propaganda"' in writer.requests[1].user
-    assert result.check is not None
-    assert result.check.attribution_pattern == "propaganda"
+    assert len(result.trace) == 2
+    assert [p.status for p in result.proposals] == ["budget"]
+    assert result.candidates == ()
 
 
-def test_attribution_retry_that_drops_wording_leaves_no_flag():
-    sets, texts = _coherent_cluster()
-    prompts = evolve(PROMPTS, attribution=steps.parse_phrases("propaganda"))
-
+def test_a_refused_writer_call_ends_the_round_as_refused():
     result = _name(
-        sets, texts, writer=_recording("alpha propaganda", "alpha"), prompts=prompts
+        _scope(**ONE_CLUSTER),
+        ONE_CLUSTER,
+        RefusingWriter(WriterConfig(kind="no")),
+        LENGTH,
     )
 
-    assert result.check is not None
-    assert (result.narrative, result.check.attribution_pattern) == ("alpha", None)
+    assert [p.status for p in result.proposals] == ["refused"]
+    assert (result.trace[0].status, result.trace[0].detail) == ("refused", "bio")
 
 
-def test_revision_shows_at_most_capped_rejected_members_and_outside_messages():
-    sets, texts = _cluster(
-        revise=_members("rev", 10, "beta"), confirm=_members("con", 20, "beta")
-    )
-    writer = _recording("gamma", "beta")
+def test_the_trace_holds_message_ids_and_never_a_text():
+    result = _name(_scope(**TEXTS), TEXTS, EchoWriter(WriterConfig(kind="echo")))
 
-    _name(sets, texts, writer=writer, max_revise_members=4, max_revise_outside=3)
-
-    revise_user = writer.requests[1].user
-    assert (revise_user.count("<member "), revise_user.count("<outside ")) == (4, 3)
-    assert "Coverage is too low: 0 of 10" in revise_user
-    assert "Specificity is too low: 10 of 10" in revise_user
+    for record in result.trace:
+        assert set(record.message_ids) <= set(TEXTS)
+        assert not set(TEXTS.values()) & set(record.message_ids)

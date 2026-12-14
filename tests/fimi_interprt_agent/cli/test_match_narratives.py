@@ -1,0 +1,60 @@
+"""`match-narratives` asks System 1 about every narrative and message, in process."""
+
+import json
+
+import pyarrow.parquet as pq
+import pytest
+from hydra import compose, initialize_config_dir
+
+from fimi_interprt_agent import paths
+from fimi_interprt_agent.cli import match_narratives
+
+
+def _run(tmp_path, monkeypatch, write_table, *overrides):
+    monkeypatch.setattr(paths, "RUNS_DIR", tmp_path / "runs")
+    write_table(tmp_path, "narratives", {"nid": ["n1", "n2"], "text": ["A.", "B."]})
+    write_table(
+        tmp_path, "messages", {"id": ["m1", "m2", "m3"], "body": ["x", "y", "z"]}
+    )
+    with initialize_config_dir(str(paths.CONFIGS_DIR)):
+        cfg = compose(
+            config_name="match_narratives",
+            overrides=[
+                f"narratives={tmp_path / 'narratives.parquet'}",
+                "narrative_id_column=nid",
+                "sentence_column=text",
+                f"messages={tmp_path / 'messages.parquet'}",
+                "text_column=body",
+                "run_name=trial",
+                *overrides,
+            ],
+        )
+    match_narratives.main(cfg)
+    return tmp_path / "runs" / "trial"
+
+
+def test_every_narrative_is_matched_against_every_message_up_to_the_limit(
+    tmp_path, monkeypatch, write_table, capsys
+):
+    run_dir = _run(tmp_path, monkeypatch, write_table, "limit_messages=2")
+
+    rows = pq.read_table(run_dir / "assignments.parquet").to_pylist()
+    assert [(r["narrative_id"], r["message_id"], r["verdict"]) for r in rows] == [
+        ("n1", "m1", "states"),
+        ("n1", "m2", "states"),
+        ("n2", "m1", "states"),
+        ("n2", "m2", "states"),
+    ]
+    summary = json.loads((run_dir / "summary.json").read_text("utf-8"))
+    assert (summary["decisions"], summary["supporting"]) == (4, {"n1": 2, "n2": 2})
+    assert "2 narratives against 2 messages" in capsys.readouterr().out
+
+
+def test_a_match_above_max_decisions_is_refused_before_it_starts(
+    tmp_path, monkeypatch, write_table
+):
+    with pytest.raises(SystemExit) as exit_info:
+        _run(tmp_path, monkeypatch, write_table, "support.max_decisions=5")
+
+    assert exit_info.value.code == 2
+    assert not (tmp_path / "runs").exists()

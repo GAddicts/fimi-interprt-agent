@@ -33,9 +33,13 @@ flowchart TD
         sreport["pipeline/steps/sampling/report.py<br/>reads texts, writes samples and figures"]:::side
         writers["pipeline/models/writers/<br/>family: models that write text to a schema"]:::side
         asking["pipeline/models/decisions/asking.py, questions.py<br/>asks many questions, the standard question"]:::side
-        nsteps["pipeline/steps/naming/steps.py<br/>requests, estimates, pass and confirm rules"]:::pure
-        nloop["pipeline/steps/naming/loop.py<br/>names one cluster with a writer and a reader"]:::side
-        nreport["pipeline/steps/naming/report.py<br/>reads prompts and phrases, writes narratives and trace"]:::side
+        nsteps["pipeline/steps/naming/steps.py<br/>scopes, shown texts, requests, summary"]:::pure
+        nloop["pipeline/steps/naming/loop.py<br/>proposes per cluster, assigns, selects for one scope"]:::side
+        nreport["pipeline/steps/naming/report.py<br/>reads prompt, phrases and placements; writes the tables"]:::side
+        passages["pipeline/steps/sampling/passages.py<br/>splits a text into passages"]:::pure
+        ssteps["pipeline/steps/support/steps.py<br/>verdicts, greedy cover, statuses, figures"]:::pure
+        sloop["pipeline/steps/support/loop.py<br/>asks System 1 about every passage and candidate"]:::side
+        sreport2["pipeline/steps/support/report.py<br/>reads narratives and messages, writes assignments"]:::side
         taxonomies["pipeline/inputs/taxonomies/<br/>schema.py: taxonomy format; loading.py: reads it"]:::side
         psteps["pipeline/steps/placement/steps.py<br/>questions, member topics, drop and outcome rules"]:::pure
         ploop["pipeline/steps/placement/loop.py<br/>reads every family with System 1, places clusters with System 2"]:::side
@@ -62,10 +66,15 @@ flowchart TD
         config --> nsteps
         cli --> writers
         cli --> nloop --> nsteps --> writers
-        nloop --> asking
-        nloop --> sets
-        nsteps --> asking
+        nloop --> sloop --> ssteps --> passages
+        sloop --> asking
+        nsteps --> ssteps
+        nsteps --> passages
         cli --> nreport --> nsteps
+        nreport --> sreport2 --> ssteps
+        cli --> sloop
+        cli --> sreport2
+        config --> ssteps
         creport --> asking
         config --> psteps
         cli --> taxonomies
@@ -73,6 +82,7 @@ flowchart TD
         psteps --> decisions
         psteps --> sets
         ploop --> asking
+        ploop --> passages
         cli --> preport --> psteps
     end
     nuikit["nuikit<br/>config, configgen, registry, errors,<br/>logging, runs, seeding"]:::kit
@@ -92,12 +102,17 @@ and writes. A `decisions` kind is
 effectful (it calls a model), but its request building and reply parsing are pure module functions that the unit
 tests cover. `sampling` splits the same way: `families.py`, `sets.py` and `figures.py` decide from an index and a
 generator, and `report.py` reads the texts and writes the results. Each cluster draws with its own generator, made
-from the seed and a hash of the cluster's id, so clusters drawn in any order get the same sets. `naming` splits the
-same way: `steps.py` builds the writer's requests and decides from the reader's verdicts (Wilson intervals, the pass,
-best-candidate and confirmation rules, the word count and the attribution phrase match), and `loop.py` calls the
-writer and the reader for one cluster, asking the writer again when a sentence is off length or attributes the claim,
-and recording each call by message id, never by text; `report.py` reads the prompts and the phrase list in `prompts/`
-and writes the results. A `writers` kind is effectful like a `decisions` kind, with its request building and reply
+from the seed and a hash of the cluster's id, so clusters drawn in any order get the same sets. `passages.py` splits a long text into
+passages at blank lines, then at sentence ends, keeping their offsets. `support` splits the same way: `steps.py`
+turns the answers about a text's passages into its verdict (its passage most likely to state the narrative), refuses a
+run whose estimate of decisions is too large, runs the greedy cover and gives every candidate its status and figures;
+`loop.py` asks System 1 about every passage of every family representative, several candidates per call, and
+`report.py` reads the tables `match-narratives` takes and writes the assignments. `naming` proposes and owns the loop:
+`steps.py` forms the scopes (a placed topic's clusters, or each cluster alone), chooses the texts a proposal shows and
+builds the writer's requests and the run's figures, and `loop.py`, for one scope, asks the writer for candidates per
+cluster and round, asking again when a sentence is off length or attributes the claim and recording each call by
+message id, never by text, has `support` assign the scope's texts to the new candidates, and lets `support` select;
+`report.py` reads the prompt, the phrase list and a placement run and writes the results. A `writers` kind is effectful like a `decisions` kind, with its request building and reply
 parsing in pure module functions. `placement` splits the same way: `steps.py` builds the topic, noise and subtopic
 questions from a taxonomy and System 2's cluster-level topic question, gives each member its family
 representative's topic answer, chooses the cluster's topic from all its members (largest mean among the topics, its
@@ -105,7 +120,8 @@ lead over the runner-up), counts its on-topic families and holds the drop and ou
 about every family representative of every cluster in one pool of calls and System 2 once per cluster below the
 cutoff, with its on-topic messages, and `report.py` writes the placements and one row per member. The `cascade`
 decider kind asks a first decider and passes the question to a second below its cutoff; `Decision.decided_by` records
-the kind that answered.
+the kind that answered. `Decider.decide_all` asks several questions about one text; the `systemone` kind sends them
+in one call, which the decision model answers about seven times faster than one call per question.
 
 The agent never embeds: the clustering tool supplies the embeddings. An old stored run has none, so
 `scripts/import_stored_run.py` embeds it once, with its own dependencies, and writes it with `evaluation.stored_runs`.
@@ -121,7 +137,7 @@ are not published.
 Dependencies point down: `cli` > `config` > `evaluation` > `pipeline` > `paths`. `evaluation` may import `pipeline`;
 `pipeline` never imports `evaluation` or `cli`. Inside `pipeline`, `steps` > `models | inputs`; inside each group:
 
-- `steps`: `naming | placement` > `sampling`;
+- `steps`: `naming | placement` > `support` > `sampling`;
 - `models`: `decisions | writers`;
 - `inputs`: `index` > `manifests | taxonomies`;
 - `evaluation`: `comparison` > `stored_runs`.
@@ -151,6 +167,7 @@ configs/                  Hydra YAML; generated files say so in their first line
   compare_readers.yaml    entry config of fimi-interprt-agent-compare-readers
   name_clusters.yaml      entry config of fimi-interprt-agent-name-clusters
   place_clusters.yaml     entry config of fimi-interprt-agent-place-clusters; picks two deciders, decider@system_one and decider@system_two
+  match_narratives.yaml   entry config of fimi-interprt-agent-match-narratives; picks System 1 as decider@system_one
   defaults/<command>.yaml every setting of a command's schema with its default (generated)
   decider/<kind>.yaml     each decider kind with its defaults, selected by decider=<kind> (generated)
   writer/<kind>.yaml      each writer kind with its defaults, selected by writer=<kind> (generated); haiku.yaml is a preset
@@ -168,8 +185,9 @@ src/fimi_interprt_agent/
       decisions/          family: deciders that answer a closed question about a text (constant, systemone, anthropic, cascade); asking.py asks many at once, questions.py holds the standard questions
       writers/            family: models that write text to a JSON schema (scripted, anthropic)
     steps/                the domain logic of the commands
-      sampling/           a cluster's sets: families.py groups duplicates, sets.py draws, figures.py sums up, report.py writes
-      naming/             name clusters: steps.py builds requests and decides, loop.py names one cluster, report.py writes
+      sampling/           a cluster's sets: families.py groups duplicates, sets.py draws, figures.py sums up, passages.py splits long texts, report.py writes
+      support/            assign texts to narratives and select a cover: steps.py decides, loop.py asks System 1, report.py reads and writes tables
+      naming/             name clusters: steps.py forms scopes and requests, loop.py proposes, assigns and selects for one scope, report.py writes
       placement/          place clusters: steps.py builds questions and decides, loop.py places one cluster, report.py writes
   evaluation/             offline checks of the pipeline
     stored_runs/          stored run of the old pipeline: model.py holds the records, loading.py reads the parquet tables, selection.py chooses the messages to export, exporting.py writes them as a manifest
@@ -183,7 +201,7 @@ deploy/                   how things run on a machine, not Python: serve_decisio
 notebooks/                exploration only, outputs stripped; reference/ for third-party notebooks
 .claude/                  settings.json enables the plugins; rules/ holds the template's rules
 prompts/                  product content, not Python
-  name.md, revise.md, second_claim.md  system prompts of the naming steps
+  propose.md              system prompt of the proposing step
   attribution_phrases.txt wordings a narrative must not hold (spec F30): substrings, `re:` regular expressions
 docs/                     product spec and its HTML page
 runs/ data/               gitignored

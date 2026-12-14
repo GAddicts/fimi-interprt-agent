@@ -90,6 +90,7 @@ def _place(system_one, system_two, *, families=FAMILIES):
         taxonomy=TAXONOMY,
         system_one=system_one,
         with_examples=True,
+        passage_chars=100,
         concurrency=2,
     )["c"]
     return loop.place_cluster(
@@ -114,6 +115,7 @@ def test_only_representatives_are_asked_and_members_share_their_verdict():
         taxonomy=TAXONOMY,
         system_one=one,
         with_examples=True,
+        passage_chars=100,
         concurrency=2,
     )["c"]
 
@@ -124,6 +126,23 @@ def test_only_representatives_are_asked_and_members_share_their_verdict():
         ("m3", "mob", False),
     ]
     assert (reading.calls, reading.input_tokens) == (2, 4)
+
+
+def test_topic_question_reads_only_the_first_passage_of_a_long_text():
+    one = _decider("one", topic="esc")
+    texts = {"m1": "First part.\n\nSecond part.", "m3": "short"}
+
+    loop.read_members(
+        {"c": (Family("m1", ("m1",)), Family("m3", ("m3",)))},
+        texts,
+        taxonomy=TAXONOMY,
+        system_one=one,
+        with_examples=True,
+        passage_chars=15,
+        concurrency=1,
+    )
+
+    assert sorted(one.states) == ["First part.", "short"]
 
 
 def test_topic_with_lead_above_cutoff_is_placed_without_system_two():

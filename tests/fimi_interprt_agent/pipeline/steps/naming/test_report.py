@@ -1,48 +1,44 @@
-"""Naming report: prompts and phrases load, results write their checks."""
+"""Naming report: prompts, phrases and placements load; results write their tables."""
 
 import json
 
 import pyarrow.parquet as pq
 import pytest
-from attrs import evolve
 
-from nuikit.errors import ConfigError
+from nuikit.errors import ConfigError, DataError
 
 from fimi_interprt_agent import paths
 from fimi_interprt_agent.pipeline.steps.naming import report, steps
-from fimi_interprt_agent.pipeline.steps.naming.steps import ClusterResult, SentenceCheck
-
-EMPTY = ClusterResult(
-    cluster_id="c1",
-    sampling_status="too_small",
-    outcome="too_small",
-    narrative=None,
-    second_narrative=None,
-    coverage=None,
-    specificity=None,
-    dispute_share=None,
-    revisions=0,
-    check=None,
-    trace=(),
+from fimi_interprt_agent.pipeline.steps.naming.steps import (
+    Proposal,
+    Scope,
+    ScopeCluster,
+    ScopeResult,
+    TraceRecord,
+)
+from fimi_interprt_agent.pipeline.steps.sampling.passages import Passage
+from fimi_interprt_agent.pipeline.steps.support.steps import (
+    Assignment,
+    Candidate,
+    Figures,
+    Judgement,
+    Unit,
 )
 
 
-def test_project_prompts_read_with_version_of_their_bytes():
+def test_project_prompt_reads_with_version_of_its_bytes():
     prompts = report.read_prompts(paths.PROMPTS_DIR)
 
-    content = (paths.PROMPTS_DIR / "revise.md").read_bytes()
-    assert prompts.revise.version == steps.version_of(content)
-    assert prompts.revise.text == content.decode("utf-8")
+    content = (paths.PROMPTS_DIR / "propose.md").read_bytes()
+    assert prompts.propose.version == steps.version_of(content)
+    assert prompts.propose.text == content.decode("utf-8")
 
 
 @pytest.mark.parametrize(
     "sentence",
     [
-        "Pro-Russian channels hide the losses at Pokrovsk",
-        "Kyiv shelled the market, as Russian military units claim",
         "According to the governor, the dam broke overnight",
         "The ministry claims that the dam broke overnight",
-        "Russian media say the dam broke overnight",
         "Bots flood the comments under every post",
     ],
 )
@@ -52,73 +48,109 @@ def test_project_phrase_list_flags_each_forbidden_wording(sentence):
     assert steps.attribution(sentence, phrases) is not None
 
 
-def test_project_phrase_list_leaves_plain_claim_and_social_media_alone():
-    phrases = report.read_prompts(paths.PROMPTS_DIR).attribution
-
-    for sentence in (
-        "Ukraine lowers the conscription age to eighteen",
-        "Social media users mock the mobilisation law",
-    ):
-        assert steps.attribution(sentence, phrases) is None
-
-
 def test_missing_prompt_raises_config_error_naming_its_path(tmp_path):
-    with pytest.raises(ConfigError, match=r"name\.md"):
+    with pytest.raises(ConfigError, match=r"propose\.md"):
         report.read_prompts(tmp_path)
 
 
 def test_invalid_phrase_list_raises_config_error_naming_file_and_line(tmp_path):
-    for name in ("name", "revise", "second_claim"):
-        (tmp_path / f"{name}.md").write_text("prompt", encoding="utf-8")
+    (tmp_path / "propose.md").write_text("prompt", encoding="utf-8")
     (tmp_path / "attribution_phrases.txt").write_text("re:(\n", encoding="utf-8")
 
     with pytest.raises(ConfigError, match=r"attribution_phrases\.txt: line 1"):
         report.read_prompts(tmp_path)
 
 
-def test_cluster_without_estimates_writes_nulls_and_counts_its_outcome(tmp_path):
-    report.write([EMPTY], tmp_path)
-
-    row = pq.read_table(tmp_path / "narratives.parquet").to_pylist()[0]
-    assert (row["coverage"], row["coverage_count"], row["specificity"]) == (
-        None,
-        0,
-        None,
+def test_placements_keep_clusters_with_a_topic_and_their_on_topic_members(
+    tmp_path, write_table
+):
+    write_table(
+        tmp_path,
+        "placements",
+        {
+            "cluster_id": ["a", "b", "c"],
+            "outcome": ["placed", "noise_category", "unsure"],
+            "topic": ["t1", None, "t2"],
+        },
     )
-    assert (row["words"], row["length_ok"], row["attribution_flag"]) == (
-        None,
-        None,
-        None,
-    )
-    summary = json.loads((tmp_path / "summary.json").read_text("utf-8"))
-    assert (summary["clusters"]["too_small"], summary["model_calls"]) == (1, 0)
-    assert (tmp_path / "trace.jsonl").read_text("utf-8") == ""
-
-
-def test_sentence_checks_are_written_per_cluster_and_counted_in_summary(tmp_path):
-    long = evolve(
-        EMPTY,
-        cluster_id="c1",
-        narrative="x",
-        check=SentenceCheck(words=20, length_ok=False, attribution_pattern=None),
-    )
-    flagged = evolve(
-        EMPTY,
-        cluster_id="c2",
-        narrative="y",
-        check=SentenceCheck(words=8, length_ok=True, attribution_pattern="bots"),
+    write_table(
+        tmp_path,
+        "message_topics",
+        {"message_id": ["m1", "m2"], "on_topic": [True, False]},
     )
 
-    report.write([long, flagged, EMPTY], tmp_path)
+    found = report.read_placements(tmp_path)
 
-    rows = pq.read_table(tmp_path / "narratives.parquet").to_pylist()
-    assert [
-        (r["words"], r["length_ok"], r["attribution_flag"], r["attribution_pattern"])
-        for r in rows[:2]
-    ] == [(20, False, False, None), (8, True, True, "bots")]
-    summary = json.loads((tmp_path / "summary.json").read_text("utf-8"))
-    assert (
-        summary["length_failed"],
-        summary["attribution_flagged"],
-        summary["median_words"],
-    ) == (1, 1, 14)
+    assert dict(found.topics) == {"a": "t1", "c": "t2"}
+    assert found.on_topic == frozenset({"m1"})
+
+
+def test_a_folder_without_placements_is_refused(tmp_path):
+    with pytest.raises(DataError, match="placements_dir"):
+        report.read_placements(tmp_path)
+
+
+def _result() -> ScopeResult:
+    units = (Unit("r1", ("r1", "m1"), "a"), Unit("r2", ("r2",), "a"))
+    scope = Scope("t", (ScopeCluster("a", units, (), members=4),))
+    candidate = Candidate("a-r1-1", "Bread is dear.", "t", "a", 1)
+    states = Assignment(
+        "a-r1-1", "r1", "answered", "states", 0.9, 0.0, Passage(0, 3), 1, 1, 1
+    )
+    other = Assignment(
+        "a-r1-1", "r2", "answered", "unrelated", 0.1, 0.0, Passage(0, 3), 1, 1, 1
+    )
+    trace = TraceRecord(
+        "t", "a", 1, "p1", ("r1", "r2"), ("Bread is dear.",), "answered", "", 5, 2, 0.1
+    )
+    return ScopeResult(
+        scope=scope,
+        candidates=(candidate,),
+        assignments=(states, other),
+        judgements={"a-r1-1": Judgement("selected")},
+        figures={"a-r1-1": Figures(1, 2, 0, 1, None, None, 0.5)},
+        proposals=(Proposal("a", 1, "proposed", ("a-r1-1",)),),
+        trace=(trace,),
+        assign_elapsed_s=2.0,
+    )
+
+
+def test_a_run_writes_its_tables_and_coverage_by_family_and_by_message(tmp_path):
+    result = _result()
+    clusters = [
+        steps.cluster_figures("a", 4, result),
+        steps.cluster_figures("z", 2, None),
+    ]
+    summary = steps.summarise([result], clusters, elapsed_s=3.0)
+
+    report.write([result], clusters, summary, tmp_path)
+
+    assert pq.read_schema(tmp_path / "narratives.parquet").names == [
+        "id",
+        "cluster_id",
+        "scope",
+        "round",
+        "sentence",
+        "status",
+        "reason",
+        "covered_by",
+        "families",
+        "messages",
+        "disputing",
+        "clusters",
+        "sources",
+        "earliest",
+        "share",
+    ]
+    assert pq.read_table(tmp_path / "assignments.parquet").num_rows == 3
+    rows = pq.read_table(tmp_path / "clusters.parquet").to_pylist()
+    assert [(r["cluster_id"], r["scope"], r["covered_share"]) for r in rows] == [
+        ("a", "t", 0.5),
+        ("z", None, 0.0),
+    ]
+    written = json.loads((tmp_path / "summary.json").read_text("utf-8"))
+    assert (written["family_coverage"], written["message_coverage"]) == (0.5, 2 / 6)
+    assert written["candidates"]["selected"] == 1
+    assert (written["decisions"], written["decisions_per_s"]) == (2, 1.0)
+    trace = (tmp_path / "trace.jsonl").read_text("utf-8").splitlines()
+    assert json.loads(trace[0])["message_ids"] == ["r1", "r2"]

@@ -22,6 +22,7 @@ from fimi_interprt_agent.pipeline.steps.placement.steps import (
     PlacementConfig,
     System,
 )
+from fimi_interprt_agent.pipeline.steps.sampling import passages
 from fimi_interprt_agent.pipeline.steps.sampling.families import Family
 
 
@@ -45,12 +46,14 @@ def read_members(
     taxonomy: Taxonomy,
     system_one: Decider[Any],
     with_examples: bool,
+    passage_chars: int,
     concurrency: int,
 ) -> dict[str, Reading]:
     """Ask System 1 the topic question about each family representative of each cluster.
 
     `families` maps a cluster id to its duplicate families; all clusters share one
-    pool of `concurrency` calls.
+    pool of `concurrency` calls. Each text is read up to the end of its first
+    passage of at most `passage_chars` characters.
     """
     question = steps.topic_question(taxonomy, with_examples=with_examples)
     pairs = [
@@ -60,7 +63,10 @@ def read_members(
     ]
     answers = asking.ask_all(
         system_one,
-        [(texts[rep], question) for _, rep in pairs],
+        [
+            (passages.first(texts[rep], passage_chars=passage_chars), question)
+            for _, rep in pairs
+        ],
         concurrency=concurrency,
     )
     by_cluster: dict[str, dict[str, asking.Answer]] = {cid: {} for cid in families}

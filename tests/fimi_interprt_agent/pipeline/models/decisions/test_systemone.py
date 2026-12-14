@@ -178,3 +178,27 @@ def test_decide_on_transport_error_fails():
 
     with pytest.raises(DecisionFailed, match="ConnectError"):
         _decider_answering(handler).decide(STATE, QUESTION)
+
+
+def test_decide_all_asks_every_question_in_one_call_keyed_by_position():
+    bodies = []
+    second = Question(name="narrative", instructions="other", answers=QUESTION.answers)
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        entry = RECORDED_REPLY["answers"]["narrative"]
+        return httpx.Response(
+            200,
+            json={
+                "answers": {"q0": entry, "q1": {**entry, "choice": "unrelated"}},
+                "usage": {"input_tokens": 5, "output_tokens": 2},
+            },
+        )
+
+    decisions = _decider_answering(handler).decide_all(STATE, [QUESTION, second])
+
+    assert len(bodies) == 1
+    assert list(bodies[0]["questions"]) == ["q0", "q1"]
+    assert bodies[0]["questions"]["q1"]["instructions"] == "other"
+    assert [d.answer for d in decisions] == ["states", "unrelated"]
+    assert [(d.input_tokens, d.output_tokens) for d in decisions] == [(3, 1), (2, 1)]

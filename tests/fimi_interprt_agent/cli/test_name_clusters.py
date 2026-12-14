@@ -1,10 +1,11 @@
-"""`name-clusters` names every cluster of a manifest with the free default kinds."""
+"""`name-clusters` proposes, assigns and selects over a manifest with free kinds."""
 
 import json
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
+import pytest
 from hydra import compose, initialize_config_dir
 
 from fimi_interprt_agent import paths
@@ -25,7 +26,12 @@ def _write_manifest(folder):
     clusters = [c for c, n in SIZES.items() for _ in range(n)]
     pq.write_table(
         pa.table(
-            {"id": ids, "text": [f"text of {i}" for i in ids], "cluster_id": clusters}
+            {
+                "id": ids,
+                "text": [f"text of {i}" for i in ids],
+                "cluster_id": clusters,
+                "source": [f"s{len(i) % 2}" for i in ids],
+            }
         ),
         folder / "messages.parquet",
     )
@@ -40,6 +46,7 @@ def _write_manifest(folder):
             id_column="id",
             text_column="text",
             cluster_column="cluster_id",
+            source_column="source",
         ),
         clusters=ClustersPart(path=folder / "clusters.parquet", id_column="id"),
         embeddings=EmbeddingsPart(
@@ -49,9 +56,26 @@ def _write_manifest(folder):
     loading.write(manifest, folder / "manifest.json")
 
 
-def test_name_clusters_writes_one_row_per_cluster_and_its_trace(
-    tmp_path, monkeypatch, capsys
-):
+def _write_placements(folder):
+    folder.mkdir()
+    pq.write_table(
+        pa.table(
+            {
+                "cluster_id": ["a", "b", "c"],
+                "outcome": ["placed", "placed", "other"],
+                "topic": ["t1", "t1", None],
+            }
+        ),
+        folder / "placements.parquet",
+    )
+    on_topic = [f"a{i}" for i in range(6)] + ["b0", "b1"]
+    pq.write_table(
+        pa.table({"message_id": on_topic, "on_topic": [True] * len(on_topic)}),
+        folder / "message_topics.parquet",
+    )
+
+
+def _run(tmp_path, monkeypatch, *overrides):
     monkeypatch.setattr(paths, "RUNS_DIR", tmp_path / "runs")
     _write_manifest(tmp_path)
     with initialize_config_dir(str(paths.CONFIGS_DIR)):
@@ -67,22 +91,69 @@ def test_name_clusters_writes_one_row_per_cluster_and_its_trace(
                 "sampling.held_back_max=3",
                 "sampling.far_size=4",
                 "sampling.near_size=2",
+                *overrides,
             ],
         )
-
     name_clusters.main(cfg)
+    return tmp_path / "runs" / "trial"
 
-    run_dir = tmp_path / "runs" / "trial"
-    rows = pq.read_table(run_dir / "narratives.parquet").to_pylist()
-    assert [(r["cluster_id"], r["sampling_status"]) for r in rows] == [
-        ("a", "sampled"),
-        ("b", "one_test_set"),
-        ("c", "too_small"),
+
+def test_without_placements_every_cluster_is_its_own_scope(
+    tmp_path, monkeypatch, capsys
+):
+    run_dir = _run(tmp_path, monkeypatch)
+
+    clusters = pq.read_table(run_dir / "clusters.parquet").to_pylist()
+    assert [(r["cluster_id"], r["scope"], r["families_read"]) for r in clusters] == [
+        ("a", "a", 12),
+        ("b", "b", 5),
+        ("c", "c", 1),
     ]
-    assert rows[2]["outcome"] == "too_small"
-    trace = (run_dir / "trace.jsonl").read_text("utf-8").splitlines()
-    assert len(trace) == sum(r["model_calls"] for r in rows) > 0
-    assert "text of" not in "".join(trace)
+    narratives = pq.read_table(run_dir / "narratives.parquet").to_pylist()
+    # The constant decider says every text states every narrative.
+    assert {(n["cluster_id"], n["status"]) for n in narratives} >= {
+        ("a", "review"),
+        ("b", "review"),
+    }
+    # Ids of cluster a have two lengths, so two sources; those of b one.
+    assert sorted((n["cluster_id"], n["sources"]) for n in narratives) == [
+        ("a", 2),
+        ("b", 1),
+    ]
+    trace = (run_dir / "trace.jsonl").read_text("utf-8")
+    assert "text of" not in trace
     summary = json.loads((run_dir / "summary.json").read_text("utf-8"))
-    assert sum(summary["clusters"].values()) == 3
-    assert "3 clusters" in capsys.readouterr().out
+    assert summary["scopes"] == 3
+    assert "3 scopes" in capsys.readouterr().out
+
+
+def test_with_placements_a_topics_clusters_share_one_scope_of_on_topic_members(
+    tmp_path, monkeypatch
+):
+    _write_placements(tmp_path / "placed")
+
+    run_dir = _run(tmp_path, monkeypatch, f"placements_dir={tmp_path / 'placed'}")
+
+    clusters = pq.read_table(run_dir / "clusters.parquet").to_pylist()
+    assert [(r["cluster_id"], r["scope"], r["families_read"]) for r in clusters] == [
+        ("a", "t1", 6),
+        ("b", "t1", 2),
+        ("c", None, 0),
+    ]
+    assignments = pq.read_table(run_dir / "assignments.parquet")
+    assert set(assignments.column("message_id").to_pylist()) == {
+        *(f"a{i}" for i in range(6)),
+        "b0",
+        "b1",
+    }
+
+
+def test_a_run_above_max_decisions_is_refused_before_it_starts(
+    tmp_path, monkeypatch, capsys
+):
+    with pytest.raises(SystemExit) as exit_info:
+        _run(tmp_path, monkeypatch, "support.max_decisions=10")
+
+    assert exit_info.value.code == 2
+    assert "support.max_decisions" in capsys.readouterr().err
+    assert not (tmp_path / "runs").exists()

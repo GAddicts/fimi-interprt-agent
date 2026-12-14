@@ -53,6 +53,11 @@ class PlacementConfig(Schema):
         description="provisional; a cluster with fewer duplicate families whose "
         "representative's own top answer is a topic is dropped",
     )
+    passage_chars: PositiveInt = Field(
+        default=6000,
+        description="the topic question reads a text up to the end of its first "
+        "passage this long, cut at a paragraph or sentence end",
+    )
     with_examples: bool = Field(
         default=True,
         description="true: a topic's answer in the topic questions gives its "

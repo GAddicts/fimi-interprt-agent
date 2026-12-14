@@ -1,7 +1,7 @@
 """Decider family: closed questions about one text, their answers and the base."""
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from attrs import define, field, frozen
@@ -77,6 +77,18 @@ class Decider[C: DeciderConfig](Configurable[C], ABC):
             DecisionRefused: The model declined to answer.
             DecisionFailed: No usable answer came back.
         """
+
+    def decide_all(self, state: str, questions: Sequence[Question]) -> list[Decision]:
+        """Answer each of `questions` about `state`, in order.
+
+        A kind may ask them all in one call; one question's refusal or failure
+        then stands for all of them.
+
+        Raises:
+            DecisionRefused: The model declined to answer.
+            DecisionFailed: No usable answer came back.
+        """
+        return [self.decide(state, question) for question in questions]
 
 
 class DeciderFactory(ConfigurableFactory[Decider[Any]]):

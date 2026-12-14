@@ -1,4 +1,4 @@
-"""Read the step prompts, and write a run's narratives, trace and summary."""
+"""Read the prompt, phrases and placements; write narratives, clusters and the trace."""
 
 import json
 from collections.abc import Sequence
@@ -8,55 +8,66 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from attrs import asdict
 
-from nuikit.errors import ConfigError
+from nuikit.errors import ConfigError, DataError
 
+from fimi_interprt_agent.pipeline.inputs.manifests import loading
+from fimi_interprt_agent.pipeline.inputs.manifests.schema import Manifest
 from fimi_interprt_agent.pipeline.steps.naming import steps
 from fimi_interprt_agent.pipeline.steps.naming.steps import (
-    ClusterResult,
+    ClusterFigures,
+    Placements,
     Prompt,
     Prompts,
+    ScopeResult,
+    Summary,
 )
+from fimi_interprt_agent.pipeline.steps.support import report as support_report
+from fimi_interprt_agent.pipeline.steps.support.steps import Candidate, MessageInfo
 
 _NARRATIVES_FILE = "narratives.parquet"
+_CLUSTERS_FILE = "clusters.parquet"
 _TRACE_FILE = "trace.jsonl"
 _SUMMARY_FILE = "summary.json"
 _PHRASES_FILE = "attribution_phrases.txt"
-_SCHEMA = pa.schema(
+_PLACEMENTS_FILE = "placements.parquet"
+_MESSAGE_TOPICS_FILE = "message_topics.parquet"
+_NARRATIVES_SCHEMA = pa.schema(
+    [
+        ("id", pa.string()),
+        ("cluster_id", pa.string()),
+        ("scope", pa.string()),
+        ("round", pa.int64()),
+        ("sentence", pa.string()),
+        ("status", pa.string()),
+        ("reason", pa.string()),
+        ("covered_by", pa.string()),
+        ("families", pa.int64()),
+        ("messages", pa.int64()),
+        ("disputing", pa.int64()),
+        ("clusters", pa.int64()),
+        ("sources", pa.int64()),
+        ("earliest", pa.timestamp("us", tz="UTC")),
+        ("share", pa.float64()),
+    ]
+)
+_CLUSTERS_SCHEMA = pa.schema(
     [
         ("cluster_id", pa.string()),
-        ("sampling_status", pa.string()),
-        ("outcome", pa.string()),
-        ("narrative", pa.string()),
-        ("second_narrative", pa.string()),
-        ("coverage", pa.float64()),
-        ("coverage_low", pa.float64()),
-        ("coverage_high", pa.float64()),
-        ("coverage_count", pa.int64()),
-        ("specificity", pa.float64()),
-        ("specificity_count", pa.int64()),
-        ("dispute_share", pa.float64()),
-        ("revisions", pa.int64()),
-        ("words", pa.int64()),
-        ("length_ok", pa.bool_()),
-        ("attribution_flag", pa.bool_()),
-        ("attribution_pattern", pa.string()),
-        ("model_calls", pa.int64()),
-        ("input_tokens", pa.int64()),
-        ("output_tokens", pa.int64()),
+        ("scope", pa.string()),
+        ("members", pa.int64()),
+        ("families_read", pa.int64()),
+        ("families_covered", pa.int64()),
+        ("covered_share", pa.float64()),
+        ("selected", pa.int64()),
+        ("review", pa.int64()),
     ]
 )
 
 
 def read_prompts(folder: Path) -> Prompts:
-    """Return the prompts and the attribution phrases in `folder`.
-
-    The prompts are `name.md`, `revise.md` and `second_claim.md`, the phrases
-    `attribution_phrases.txt`.
-    """
+    """Return `propose.md` and the phrases of `attribution_phrases.txt` in `folder`."""
     return Prompts(
-        name=_read_prompt(folder, "name"),
-        revise=_read_prompt(folder, "revise"),
-        second_claim=_read_prompt(folder, "second_claim"),
+        propose=_read_prompt(folder, "propose"),
         attribution=_read_phrases(folder / _PHRASES_FILE),
     )
 
@@ -80,44 +91,115 @@ def _read_prompt(folder: Path, name: str) -> Prompt:
     )
 
 
-def write(results: Sequence[ClusterResult], run_dir: Path) -> steps.Summary:
-    """Write narratives.parquet, trace.jsonl and summary.json; return the summary."""
-    rows = [_row(result) for result in results]
+def read_placements(folder: Path) -> Placements:
+    """Return the topics and on-topic members of a `place-clusters` run folder.
+
+    A cluster is kept when the run gave it a topic and did not drop it to a noise
+    category or `other`.
+
+    Raises:
+        DataError: A table is missing or lacks a column.
+    """
+    placed, topics_path = folder / _PLACEMENTS_FILE, folder / _MESSAGE_TOPICS_FILE
+    for path in (placed, topics_path):
+        if not path.is_file():
+            raise DataError(
+                f"no {path.name} in {folder}; point placements_dir at a "
+                "place-clusters run folder"
+            )
+    loading.require_columns(placed, ["cluster_id", "outcome", "topic"])
+    loading.require_columns(topics_path, ["message_id", "on_topic"])
+    rows = pq.read_table(placed, columns=["cluster_id", "outcome", "topic"]).to_pylist()
+    members = pq.read_table(topics_path, columns=["message_id", "on_topic"])
+    return Placements(
+        topics={
+            str(r["cluster_id"]): str(r["topic"])
+            for r in rows
+            if r["topic"] is not None and r["outcome"] in ("placed", "unsure")
+        },
+        on_topic=frozenset(
+            str(m["message_id"]) for m in members.to_pylist() if m["on_topic"]
+        ),
+    )
+
+
+def read_info(manifest: Manifest) -> dict[str, MessageInfo]:
+    """Return each message's cluster, source and time; None where unknown."""
+    part = manifest.messages
+    columns = [part.id_column, part.cluster_column]
+    extra = [c for c in (part.source_column, part.time_column) if c is not None]
+    loading.require_columns(part.path, columns + extra)
+    table = pq.read_table(part.path, columns=columns + extra)
+    if part.time_column is not None:
+        index = table.schema.get_field_index(part.time_column)
+        table = table.set_column(
+            index,
+            part.time_column,
+            table.column(part.time_column).cast(pa.timestamp("us", tz="UTC")),
+        )
+    info = {}
+    for row in table.to_pylist():
+        cluster = row[part.cluster_column]
+        source = row[part.source_column] if part.source_column else None
+        info[str(row[part.id_column])] = MessageInfo(
+            cluster_id=None if cluster is None else str(cluster),
+            source=None if source is None else str(source),
+            time=row[part.time_column] if part.time_column else None,
+        )
+    return info
+
+
+def write(
+    results: Sequence[ScopeResult],
+    clusters: Sequence[ClusterFigures],
+    summary: Summary,
+    run_dir: Path,
+) -> None:
+    """Write narratives, assignments, clusters, the trace and the summary."""
+    rows = [
+        _narrative_row(result, candidate)
+        for result in results
+        for candidate in result.candidates
+    ]
     pq.write_table(
-        pa.Table.from_pylist(rows, schema=_SCHEMA), run_dir / _NARRATIVES_FILE
+        pa.Table.from_pylist(rows, schema=_NARRATIVES_SCHEMA),
+        run_dir / _NARRATIVES_FILE,
+    )
+    members = {u.representative_id: u.members for r in results for u in r.scope.units}
+    support_report.write_assignments(
+        [a for r in results for a in r.assignments],
+        members,
+        run_dir / support_report.ASSIGNMENTS_FILE,
+    )
+    pq.write_table(
+        pa.Table.from_pylist([asdict(c) for c in clusters], schema=_CLUSTERS_SCHEMA),
+        run_dir / _CLUSTERS_FILE,
     )
     with (run_dir / _TRACE_FILE).open("w", encoding="utf-8") as trace:
         for result in results:
             for record in result.trace:
                 trace.write(json.dumps(asdict(record), ensure_ascii=False) + "\n")
-    summary = steps.summarise(results)
     text = json.dumps(asdict(summary), ensure_ascii=False, indent=2)
     (run_dir / _SUMMARY_FILE).write_text(text + "\n", encoding="utf-8")
-    return summary
 
 
-def _row(result: ClusterResult) -> dict[str, object]:
-    coverage, specificity, check = result.coverage, result.specificity, result.check
-    pattern = check and check.attribution_pattern
+def _narrative_row(result: ScopeResult, candidate: Candidate) -> dict[str, object]:
+    judgement = result.judgements[candidate.id]
+    figures = result.figures[candidate.id]
     return {
-        "cluster_id": result.cluster_id,
-        "sampling_status": result.sampling_status,
-        "outcome": result.outcome,
-        "narrative": result.narrative,
-        "second_narrative": result.second_narrative,
-        "coverage": coverage and coverage.share,
-        "coverage_low": coverage and coverage.low,
-        "coverage_high": coverage and coverage.high,
-        "coverage_count": coverage.count if coverage else 0,
-        "specificity": specificity and specificity.share,
-        "specificity_count": specificity.count if specificity else 0,
-        "dispute_share": result.dispute_share,
-        "revisions": result.revisions,
-        "words": check and check.words,
-        "length_ok": check and check.length_ok,
-        "attribution_flag": check and pattern is not None,
-        "attribution_pattern": pattern,
-        "model_calls": result.model_calls,
-        "input_tokens": result.input_tokens,
-        "output_tokens": result.output_tokens,
+        "id": candidate.id,
+        "cluster_id": candidate.cluster_id,
+        "scope": candidate.scope,
+        "round": candidate.round,
+        "sentence": candidate.sentence,
+        "status": judgement.status,
+        "reason": judgement.reason,
+        "covered_by": judgement.covered_by,
+        "families": figures.families,
+        "messages": figures.messages,
+        "disputing": figures.disputing,
+        "clusters": figures.clusters,
+        "sources": figures.sources,
+        "earliest": figures.earliest,
+        "share": figures.share,
     }

@@ -1,11 +1,10 @@
-"""Pure steps of naming a cluster: requests, estimates, and the rules that decide."""
+"""Pure steps of naming: scopes, what the writer sees, its requests, and the summary."""
 
 import hashlib
-import math
 import re
 import statistics
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, Literal, Self
 
 import numpy as np
@@ -14,95 +13,70 @@ from pydantic import Field, NonNegativeInt, PositiveInt, model_validator
 
 from nuikit.config import Schema
 
-from fimi_interprt_agent.pipeline.models.decisions.asking import Answer, Status
+from fimi_interprt_agent.pipeline.models.decisions.asking import Status
 from fimi_interprt_agent.pipeline.models.writers.base import (
     WriteFailed,
     WriteRequest,
     Written,
 )
-from fimi_interprt_agent.pipeline.steps.sampling import sets
-
-type Outcome = Literal[
-    "confirmed", "two_claims", "low_coverage", "too_small", "refused", "budget"
-]
-
-_OUTCOMES: tuple[Outcome, ...] = (
-    "confirmed",
-    "two_claims",
-    "low_coverage",
-    "too_small",
-    "refused",
-    "budget",
+from fimi_interprt_agent.pipeline.steps.sampling import passages
+from fimi_interprt_agent.pipeline.steps.sampling.families import Family
+from fimi_interprt_agent.pipeline.steps.support.steps import (
+    STATUSES,
+    Assignment,
+    Candidate,
+    Figures,
+    Judgement,
+    Unit,
 )
-_NARRATIVE_SCHEMA: Mapping[str, Any] = {
+
+type RoundStatus = Literal["proposed", "refused", "failed", "budget", "too_few"]
+type Retry = Literal["length", "attribution"]
+
+_CLAIMS_SCHEMA: Mapping[str, Any] = {
     "type": "object",
-    "properties": {"narrative": {"type": "string"}},
-    "required": ["narrative"],
+    "properties": {"narratives": {"type": "array", "items": {"type": "string"}}},
+    "required": ["narratives"],
     "additionalProperties": False,
 }
-_Z_95 = 1.959963984540054
+# A claim must be stated by at least two shown texts, so fewer cannot carry one.
+_MIN_SHOWN = 2
 
 
 class NamingConfig(Schema):
-    """How a cluster's sentence is tested, revised and confirmed; shares are 0 to 1."""
+    """How candidate narratives are proposed for each cluster."""
 
-    coverage_threshold: float = Field(
-        default=0.7,
-        ge=0,
-        le=1,
-        description=(
-            "share of members that must state the sentence: the point estimate on "
-            "the revise set, the interval's lower end on the confirm set"
-        ),
+    candidates_per_cluster: PositiveInt = Field(
+        default=3,
+        description="provisional; most claims one writer call returns, so a "
+        "cluster can get this many per round",
     )
-    specificity_threshold: float = Field(
-        default=0.8,
-        ge=0,
-        le=1,
-        description="share of far-set messages that must not state the sentence",
+    sample_size: PositiveInt = Field(
+        default=20, description="provisional; texts one writer call shows"
     )
-    max_revisions: NonNegativeInt = 2
-    dispute_share: float = Field(
-        default=0.2,
-        ge=0,
-        le=1,
-        description=(
-            "share of confirm-set members disputing the sentence that starts the "
-            "second-claim search"
-        ),
+    excerpt_chars: PositiveInt = Field(
+        default=1500,
+        description="provisional; a shown text is cut to its first this many "
+        "characters at a paragraph or sentence end",
     )
-    second_claim_coverage: float = Field(
-        default=0.6,
-        ge=0,
-        le=1,
-        description=(
-            "share of the held-out half of rejected members that must state the "
-            "second sentence"
-        ),
+    rounds: PositiveInt = Field(
+        default=2,
+        description="provisional; proposal rounds in total, the first one included",
     )
-    second_claim_min: PositiveInt = Field(
-        default=4, description="fewer rejected members held out: no second sentence"
+    min_uncovered: PositiveInt = Field(
+        default=8,
+        description="provisional; a cluster with fewer families that no candidate "
+        "supports gets no further round",
     )
     max_calls_per_cluster: PositiveInt = Field(
-        default=400, description="writer and reader calls together"
+        default=12, description="writer calls, retries included"
     )
     min_words: PositiveInt = 5
     max_words: PositiveInt = 15
     length_retries: NonNegativeInt = Field(
         default=2,
-        description=(
-            "per sentence written; the last one is kept even when still off length"
-        ),
-    )
-    max_revise_members: PositiveInt = Field(
-        default=30,
-        description="more rejected members: a random sample of this many is shown",
-    )
-    max_revise_outside: PositiveInt = Field(
-        default=12,
-        description=(
-            "more accepted far-set messages: a random sample of this many is shown"
-        ),
+        description="per proposal; the last claims are kept even when still off "
+        "length; claims that attribute get one more call after",
     )
 
     @model_validator(mode="after")
@@ -142,25 +116,47 @@ class AttributionMatch:
 
 @frozen
 class Prompts:
-    """The system prompts of the three writing steps and the attribution phrases."""
+    """The proposing step's system prompt and the attribution phrases."""
 
-    name: Prompt
-    revise: Prompt
-    second_claim: Prompt
+    propose: Prompt
     attribution: tuple[Phrase, ...]
 
 
 @frozen
-class Estimate:
-    """A share among `count` answered verdicts, with its 95% Wilson interval.
+class Placements:
+    """What a placement run says of each cluster it placed.
 
-    `share`, `low` and `high` are None when nothing was answered.
+    `topics` maps each cluster to keep to its topic; a cluster it lacks was
+    dropped. `on_topic` holds the member messages whose own answer is a topic.
     """
 
-    share: float | None
-    low: float | None
-    high: float | None
-    count: int
+    topics: Mapping[str, str]
+    on_topic: frozenset[str]
+
+
+@frozen
+class ScopeCluster:
+    """One cluster of a scope: the families read and the reading set in scope.
+
+    `members` counts all its member messages, read or not.
+    """
+
+    cluster_id: str
+    units: tuple[Unit, ...]
+    reading: tuple[str, ...]
+    members: int
+
+
+@frozen
+class Scope:
+    """Clusters whose texts are assigned against the candidates of them all."""
+
+    id: str
+    clusters: tuple[ScopeCluster, ...]
+
+    @property
+    def units(self) -> tuple[Unit, ...]:
+        return tuple(u for c in self.clusters for u in c.units)
 
 
 def version_of(content: bytes) -> str:
@@ -168,101 +164,151 @@ def version_of(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()[:12]
 
 
-def name_request(prompt: Prompt, texts: Sequence[str]) -> WriteRequest:
-    """Return the request that names the claim of `texts`, one cluster's messages."""
+def scope_of(cluster_id: str, placements: Placements | None) -> str | None:
+    """Return the scope of a cluster: its topic, or itself without placements.
+
+    None: the placements dropped it.
+    """
+    if placements is None:
+        return cluster_id
+    return placements.topics.get(cluster_id)
+
+
+def units_in_scope(
+    cluster_id: str,
+    families: Sequence[Family],
+    *,
+    placements: Placements | None,
+    max_members: int,
+    rng: np.random.Generator,
+) -> tuple[Unit, ...]:
+    """Return the families of a cluster to read, as units, sorted by representative.
+
+    With placements only families whose representative is on a topic are read.
+    When their members exceed `max_members`, whole families are drawn at random
+    while they fit, the first one always.
+    """
+    kept = [
+        f
+        for f in families
+        if placements is None or f.representative in placements.on_topic
+    ]
+    if sum(len(f.members) for f in kept) > max_members:
+        drawn, total = [], 0
+        for i in rng.permutation(len(kept)).tolist():
+            size = len(kept[i].members)
+            if drawn and total + size > max_members:
+                continue
+            drawn.append(kept[i])
+            total += size
+        kept = drawn
+    units = [Unit(f.representative, f.members, cluster_id) for f in kept]
+    return tuple(sorted(units, key=lambda u: u.representative_id))
+
+
+def shown_texts(
+    cluster: ScopeCluster,
+    *,
+    round_number: int,
+    supported: frozenset[str],
+    settings: NamingConfig,
+    rng: np.random.Generator,
+) -> list[str]:
+    """Return the representatives a proposal shows, at most `sample_size`.
+
+    Round 1 takes half from the reading set, in its order, and the rest at random
+    from the cluster's units; later rounds draw at random from the units that no
+    candidate is supported by (`supported` holds those that some candidate is).
+    """
+    reps = [u.representative_id for u in cluster.units]
+    if round_number == 1:
+        in_scope = set(reps)
+        first = [r for r in cluster.reading if r in in_scope][
+            : settings.sample_size // 2
+        ]
+        pool = [r for r in reps if r not in set(first)]
+    else:
+        first = []
+        pool = [r for r in reps if r not in supported]
+    count = min(settings.sample_size - len(first), len(pool))
+    chosen: list[int] = rng.choice(len(pool), size=count, replace=False).tolist()
+    return first + [pool[i] for i in chosen]
+
+
+def uncovered(cluster: ScopeCluster, supported: frozenset[str]) -> int:
+    """Return how many of a cluster's units no candidate is supported by."""
+    return sum(u.representative_id not in supported for u in cluster.units)
+
+
+def enough_shown(shown: Sequence[str]) -> bool:
+    """Tell whether a proposal shows enough texts for a claim two of them state."""
+    return len(shown) >= _MIN_SHOWN
+
+
+def excerpt(text: str, *, settings: NamingConfig) -> str:
+    """Return the start of `text` a proposal shows, cut at a paragraph or sentence."""
+    return passages.first(text, passage_chars=settings.excerpt_chars)
+
+
+def propose_request(
+    prompt: Prompt, texts: Sequence[str], *, settings: NamingConfig
+) -> WriteRequest:
+    """Return the request that proposes up to `candidates_per_cluster` claims."""
+    tagged = "\n".join(
+        f'<text n="{n}">\n{text}\n</text>' for n, text in enumerate(texts, start=1)
+    )
+    ask = (
+        f"Propose at most {settings.candidates_per_cluster} claims, each stated by "
+        "at least two of the texts above."
+    )
     return WriteRequest(
-        system=prompt.text, user=_tagged("message", texts), schema=_NARRATIVE_SCHEMA
+        system=prompt.text, user=f"{tagged}\n\n{ask}", schema=_CLAIMS_SCHEMA
     )
 
 
-def revise_request(
-    prompt: Prompt,
-    narrative: str,
-    *,
-    covered: Estimate,
-    specific: Estimate,
-    settings: NamingConfig,
-    rejected: Sequence[str],
-    accepted: Sequence[str],
-) -> WriteRequest:
-    """Return the request that revises `narrative`, saying which test it failed.
+def claims_of(written: Written, *, settings: NamingConfig) -> list[str]:
+    """Return the reply's claims, stripped, at most `candidates_per_cluster`.
 
-    `rejected` are member texts a reader judged not to state it, `accepted` outside
-    texts a reader judged to state it; an empty group is left out.
+    Raises:
+        WriteFailed: The reply has no list of strings under `narratives`.
     """
-    lines = [f"Current sentence: {narrative}", ""]
-    if _below(covered, settings.coverage_threshold):
-        lines.append(
-            "Coverage is too low: "
-            + _stated(covered, "held-back member messages", inverted=False)
-            + f"; at least {_percent(settings.coverage_threshold)} must."
-        )
-    if _below(specific, settings.specificity_threshold):
-        lines.append(
-            "Specificity is too low: "
-            + _stated(specific, "outside messages", inverted=True)
-            + f"; at most {_percent(1 - settings.specificity_threshold)} may."
-        )
-    groups = [
-        _tagged(tag, texts)
-        for tag, texts in (("member", rejected), ("outside", accepted))
-        if texts
-    ]
-    user = "\n".join(lines) + "".join(f"\n\n{group}" for group in groups)
-    return WriteRequest(system=prompt.text, user=user, schema=_NARRATIVE_SCHEMA)
-
-
-def _below(estimate: Estimate, threshold: float) -> bool:
-    return estimate.share is None or estimate.share < threshold
-
-
-def _stated(estimate: Estimate, what: str, *, inverted: bool) -> str:
-    """Return how many of `what` state the sentence.
-
-    `inverted` marks a specificity, the share of messages that do not state it.
-    """
-    if estimate.share is None:
-        return f"no verdict on the {what} was answered"
-    share = 1 - estimate.share if inverted else estimate.share
-    hits = round(share * estimate.count)
-    return f"{hits} of {estimate.count} {what} ({_percent(share)}) state the sentence"
-
-
-def _percent(share: float) -> str:
-    return f"{share:.0%}"
-
-
-def second_claim_request(
-    prompt: Prompt, narrative: str, texts: Sequence[str]
-) -> WriteRequest:
-    """Return the request that names the claim of members not stating `narrative`."""
-    user = f"First sentence: {narrative}\n\n{_tagged('message', texts)}"
-    return WriteRequest(system=prompt.text, user=user, schema=_NARRATIVE_SCHEMA)
+    value = written.data.get("narratives")
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise WriteFailed("the reply has no list of sentences under `narratives`")
+    claims = [v.strip() for v in value if v.strip()]
+    return claims[: settings.candidates_per_cluster]
 
 
 def length_retry_request(
-    request: WriteRequest, narrative: str, *, words: int, settings: NamingConfig
-) -> WriteRequest:
-    """Return `request` again with the sentence it got and that sentence's length."""
+    request: WriteRequest, claims: Sequence[str], *, settings: NamingConfig
+) -> WriteRequest | None:
+    """Return `request` again with the claims off length; None when none is."""
+    off = [c for c in claims if not length_ok(count_words(c), settings=settings)]
+    if not off:
+        return None
+    listed = "\n".join(f'- "{c}" has {count_words(c)} words' for c in off)
     note = (
-        f'Your previous sentence was: "{narrative}"\n'
-        f"It has {words} words; the sentence must have {settings.min_words} to "
-        f"{settings.max_words} words. Write it again within that length, stating "
-        "one claim."
+        f"Your previous claims were off length:\n{listed}\n"
+        f"Each sentence must have {settings.min_words} to {settings.max_words} "
+        "words. Propose the claims again within that length."
     )
     return _again(request, note)
 
 
 def attribution_retry_request(
-    request: WriteRequest, narrative: str, match: AttributionMatch
-) -> WriteRequest:
-    """Return `request` again with the sentence it got and the attribution it holds."""
+    request: WriteRequest, claims: Sequence[str], phrases: Sequence[Phrase]
+) -> WriteRequest | None:
+    """Return `request` again with the attributions found; None when none is."""
+    found = [(c, attribution(c, phrases)) for c in claims]
+    flagged = [(c, m) for c, m in found if m is not None]
+    if not flagged:
+        return None
+    listed = "\n".join(f'- "{c}" contains "{m.wording}"' for c, m in flagged)
     note = (
-        f'Your previous sentence was: "{narrative}"\n'
-        f'It contains "{match.wording}", which says who spreads the claim or frames '
-        "it. Never say who spreads the claim or who is behind it, and add no framing "
-        "such as propaganda or disinformation: state the claim itself. Write it "
-        "again without that wording."
+        f"Some of your previous claims say who spreads the claim or frame it:\n"
+        f"{listed}\nNever say who spreads a claim or who is behind it, and add no "
+        "framing such as propaganda or disinformation: state the claim itself. "
+        "Propose the claims again without that wording."
     )
     return _again(request, note)
 
@@ -271,34 +317,6 @@ def _again(request: WriteRequest, note: str) -> WriteRequest:
     return WriteRequest(
         system=request.system, user=f"{request.user}\n\n{note}", schema=request.schema
     )
-
-
-def _tagged(tag: str, texts: Sequence[str]) -> str:
-    return "\n".join(
-        f'<{tag} n="{n}">\n{text}\n</{tag}>' for n, text in enumerate(texts, start=1)
-    )
-
-
-def capped(
-    message_ids: Sequence[str], *, cap: int, rng: np.random.Generator
-) -> list[str]:
-    """Return `message_ids`, or a random `cap` of them in their order when more."""
-    if len(message_ids) <= cap:
-        return list(message_ids)
-    chosen: list[int] = rng.choice(len(message_ids), size=cap, replace=False).tolist()
-    return [message_ids[i] for i in sorted(chosen)]
-
-
-def narrative_of(written: Written) -> str:
-    """Return the sentence of a reply, stripped.
-
-    Raises:
-        WriteFailed: The reply has no non-empty string under `narrative`.
-    """
-    value = written.data.get("narrative")
-    if not isinstance(value, str) or not value.strip():
-        raise WriteFailed("the reply has no sentence under `narrative`")
-    return value.strip()
 
 
 def count_words(sentence: str) -> int:
@@ -355,116 +373,21 @@ def attribution(sentence: str, phrases: Sequence[Phrase]) -> AttributionMatch | 
     return None
 
 
-def wilson(hits: int, count: int) -> Estimate:
-    """Return the share `hits / count` with its 95% Wilson score interval."""
-    if count == 0:
-        return Estimate(share=None, low=None, high=None, count=0)
-    share = hits / count
-    z2 = _Z_95**2
-    centre = (share + z2 / (2 * count)) / (1 + z2 / count)
-    spread = (
-        _Z_95
-        * math.sqrt(share * (1 - share) / count + z2 / (4 * count**2))
-        / (1 + z2 / count)
-    )
-    return Estimate(
-        share=share,
-        low=max(0.0, centre - spread),
-        high=min(1.0, centre + spread),
-        count=count,
-    )
-
-
-def _answers_of(answers: Sequence[Answer]) -> list[str]:
-    """Return the answer of each answered verdict; refused and failed ones drop out."""
-    return [a.decision.answer for a in answers if a.decision is not None]
-
-
-def coverage(answers: Sequence[Answer]) -> Estimate:
-    """Return the share of answered member verdicts that say `states`."""
-    given = _answers_of(answers)
-    return wilson(given.count("states"), len(given))
-
-
-def specificity(answers: Sequence[Answer]) -> Estimate:
-    """Return the share of answered outside verdicts that do not say `states`."""
-    given = _answers_of(answers)
-    return wilson(len(given) - given.count("states"), len(given))
-
-
-def dispute_share(answers: Sequence[Answer]) -> float | None:
-    """Return the share of answered member verdicts that say `disputes`."""
-    given = _answers_of(answers)
-    return given.count("disputes") / len(given) if given else None
-
-
-def passes(covered: Estimate, specific: Estimate, *, settings: NamingConfig) -> bool:
-    """Return whether both point estimates reach their thresholds.
-
-    An estimate without answered verdicts never passes.
-    """
-    return _margin(covered, specific, settings=settings) >= 0
-
-
-def best(
-    candidates: Sequence[tuple[Estimate, Estimate]], *, settings: NamingConfig
-) -> int:
-    """Return the index of the (coverage, specificity) pair with the best worse margin.
-
-    The earlier pair wins a tie.
-    """
-    margins = [_margin(c, s, settings=settings) for c, s in candidates]
-    return margins.index(max(margins))
-
-
-def _margin(covered: Estimate, specific: Estimate, *, settings: NamingConfig) -> float:
-    if covered.share is None or specific.share is None:
-        return -math.inf
-    return min(
-        covered.share - settings.coverage_threshold,
-        specific.share - settings.specificity_threshold,
-    )
-
-
-def confirmed(covered: Estimate, *, settings: NamingConfig) -> bool:
-    """Return whether the interval's lower end reaches the coverage threshold."""
-    return covered.low is not None and covered.low >= settings.coverage_threshold
-
-
-def second_claim_due(
-    *, passed: bool, disputes: float | None, settings: NamingConfig
-) -> bool:
-    """Return whether to look for a second claim.
-
-    It is due when the confirmation failed or enough members dispute the sentence.
-    """
-    return not passed or (disputes is not None and disputes >= settings.dispute_share)
-
-
-type Step = Literal["name", "test", "revise", "confirm", "second_claim", "second_test"]
-type Retry = Literal["length", "attribution"]
-
-
 @frozen
 class TraceRecord:
-    """One model call: what was shown, by message id only, and what came back.
+    """One writer call: what was shown, by message id only, and what came back.
 
-    A write has `prompt_version` and its sentence in `narrative`; a reading has the
-    sentence judged in `narrative` and the verdict in `answer` and `probabilities`.
     `status` is `answered`, `refused` or `failed`; `detail` holds the refusal
-    category or failure reason. `candidate` counts the sentences written so far;
-    `retry` says why a write asked again for its step's sentence, and is None for a
-    first write and for a reading.
+    category or failure reason; `retry` says why the call asked again, None for a
+    first call.
     """
 
-    step: Step
+    scope: str
     cluster_id: str
-    candidate: int
+    round: int
     prompt_version: str
     message_ids: tuple[str, ...]
-    narrative: str
-    answer: str
-    probabilities: Mapping[str, float]
+    claims: tuple[str, ...]
     status: Status
     detail: str
     input_tokens: int
@@ -472,128 +395,170 @@ class TraceRecord:
     elapsed_s: float
     retry: Retry | None = None
 
-    @property
-    def is_write(self) -> bool:
-        return self.step in ("name", "revise", "second_claim")
-
 
 @frozen
-class SentenceCheck:
-    """What the code checks of the sentences a cluster keeps.
-
-    `words` counts the first sentence's words; `length_ok` and `attribution_pattern`
-    cover the second sentence too, and the pattern is the first phrase line matched.
-    """
-
-    words: int
-    length_ok: bool
-    attribution_pattern: str | None
-
-
-def check_sentences(
-    sentences: Sequence[str], *, phrases: Sequence[Phrase], settings: NamingConfig
-) -> SentenceCheck:
-    """Return the length and attribution checks of `sentences`, the first one named."""
-    matches = [attribution(sentence, phrases) for sentence in sentences]
-    flagged = [match.phrase.line for match in matches if match is not None]
-    return SentenceCheck(
-        words=count_words(sentences[0]),
-        length_ok=all(
-            length_ok(count_words(sentence), settings=settings)
-            for sentence in sentences
-        ),
-        attribution_pattern=flagged[0] if flagged else None,
-    )
-
-
-@frozen
-class ClusterResult:
-    """How one cluster was named.
-
-    `coverage` is on the confirm set and None unless the cluster reached
-    confirmation; `specificity` is the kept sentence's on the far set; `check` is
-    None without a sentence.
-    """
+class Proposal:
+    """One cluster's round: how it ended and the candidates it gave."""
 
     cluster_id: str
-    sampling_status: sets.Status
-    outcome: Outcome
-    narrative: str | None
-    second_narrative: str | None
-    coverage: Estimate | None
-    specificity: Estimate | None
-    dispute_share: float | None
-    revisions: int
-    check: SentenceCheck | None
+    round: int
+    status: RoundStatus
+    candidates: tuple[str, ...]
+
+
+@frozen
+class ScopeResult:
+    """A named scope: candidates, their verdicts and judgements, and the calls made.
+
+    `families` counts the units read; `assign_elapsed_s` is the time System 1
+    took over the scope's assignments.
+    """
+
+    scope: Scope
+    candidates: tuple[Candidate, ...]
+    assignments: tuple[Assignment, ...]
+    judgements: Mapping[str, Judgement]
+    figures: Mapping[str, Figures]
+    proposals: tuple[Proposal, ...]
     trace: tuple[TraceRecord, ...]
+    assign_elapsed_s: float
 
     @property
-    def model_calls(self) -> int:
-        return len(self.trace)
+    def covered(self) -> frozenset[str]:
+        """Return the representatives some selected candidate is supported by."""
+        selected = {c for c, j in self.judgements.items() if j.status == "selected"}
+        return frozenset(
+            a.representative_id
+            for a in self.assignments
+            if a.supports and a.narrative_id in selected
+        )
 
-    @property
-    def input_tokens(self) -> int:
-        return sum(record.input_tokens for record in self.trace)
 
-    @property
-    def output_tokens(self) -> int:
-        return sum(record.output_tokens for record in self.trace)
+@frozen
+class ClusterFigures:
+    """What one cluster's narratives cover; `scope` None for a dropped cluster."""
+
+    cluster_id: str
+    scope: str | None
+    members: int
+    families_read: int
+    families_covered: int
+    covered_share: float | None
+    selected: int
+    review: int
+
+
+def cluster_figures(
+    cluster_id: str, members: int, result: ScopeResult | None
+) -> ClusterFigures:
+    """Return the figures of one cluster, from its scope's result if it had one."""
+    if result is None:
+        return ClusterFigures(
+            cluster_id, None, members, 0, 0, 0.0 if members else None, 0, 0
+        )
+    cluster = next(c for c in result.scope.clusters if c.cluster_id == cluster_id)
+    covered = result.covered
+    hit = [u for u in cluster.units if u.representative_id in covered]
+    by_status = Counter(
+        result.judgements[c.id].status
+        for c in result.candidates
+        if c.cluster_id == cluster_id
+    )
+    return ClusterFigures(
+        cluster_id=cluster_id,
+        scope=result.scope.id,
+        members=members,
+        families_read=len(cluster.units),
+        families_covered=len(hit),
+        covered_share=sum(len(u.members) for u in hit) / members if members else None,
+        selected=by_status["selected"],
+        review=by_status["review"],
+    )
 
 
 @frozen
 class Summary:
-    """What a naming run found over its clusters.
+    """A naming run's figures.
 
-    The coverage and specificity medians are over the clusters that reached
-    confirmation; `median_words` and the two check counts over those with a sentence.
+    `family_coverage` is the share of families read that some selected narrative
+    is supported by; `message_coverage` the share of all member messages of the
+    clusters named, dropped ones included, in those families. None when the
+    denominator is 0. `decisions_per_s` is over the time System 1 assigned.
     """
 
-    clusters: Mapping[str, int]
-    median_coverage: float | None
-    median_specificity: float | None
-    median_words: float | None
-    length_failed: int
-    attribution_flagged: int
-    model_calls: int
+    scopes: int
+    clusters_read: int
+    family_coverage: float | None
+    message_coverage: float | None
+    candidates_by_round: Mapping[str, int]
+    candidates: Mapping[str, int]
+    review_reasons: Mapping[str, int]
+    rounds: Mapping[str, int]
+    median_cluster_coverage: float | None
     writer_calls: int
-    reader_calls: int
-    reader_unanswered: int
-    input_tokens: int
-    output_tokens: int
+    writer_input_tokens: int
+    writer_output_tokens: int
+    decisions: int
+    decisions_unanswered: int
+    decider_input_tokens: int
+    decider_output_tokens: int
+    assign_elapsed_s: float
+    decisions_per_s: float | None
+    elapsed_s: float
 
 
-def summarise(results: Sequence[ClusterResult]) -> Summary:
-    """Return the run's figures over `results`."""
-    counted = Counter(result.outcome for result in results)
-    reached = [result for result in results if result.coverage is not None]
-    checks = [result.check for result in results if result.check is not None]
-    records = [record for result in results for record in result.trace]
-    writes = sum(record.is_write for record in records)
+def summarise(
+    results: Sequence[ScopeResult],
+    clusters: Sequence[ClusterFigures],
+    *,
+    elapsed_s: float,
+) -> Summary:
+    """Return the run's figures over its scopes and clusters."""
+    candidates = [c for r in results for c in r.candidates]
+    judged = [r.judgements[c.id] for r in results for c in r.candidates]
+    assignments = [a for r in results for a in r.assignments]
+    trace = [t for r in results for t in r.trace]
+    proposals = [p for r in results for p in r.proposals]
+    families = sum(len(r.scope.units) for r in results)
+    covered = sum(len(r.covered) for r in results)
+    members = sum(c.members for c in clusters)
+    covered_members = sum(
+        len(u.members)
+        for r in results
+        for u in r.scope.units
+        if u.representative_id in r.covered
+    )
+    assign_s = sum(r.assign_elapsed_s for r in results)
+    decisions = sum(a.decisions for a in assignments)
+    shares = [c.covered_share for c in clusters if c.scope is not None]
+    statuses = Counter(j.status for j in judged)
     return Summary(
-        clusters={outcome: counted[outcome] for outcome in _OUTCOMES},
-        median_coverage=_median(r.coverage for r in reached),
-        median_specificity=_median(r.specificity for r in reached),
-        median_words=_median_of([check.words for check in checks]),
-        length_failed=sum(not check.length_ok for check in checks),
-        attribution_flagged=sum(
-            check.attribution_pattern is not None for check in checks
+        scopes=len(results),
+        clusters_read=sum(len(r.scope.clusters) for r in results),
+        family_coverage=covered / families if families else None,
+        message_coverage=covered_members / members if members else None,
+        candidates_by_round={
+            str(n): count
+            for n, count in sorted(Counter(c.round for c in candidates).items())
+        },
+        candidates={status: statuses[status] for status in STATUSES},
+        review_reasons=dict(
+            sorted(Counter(j.reason for j in judged if j.reason).items())
         ),
-        model_calls=len(records),
-        writer_calls=writes,
-        reader_calls=len(records) - writes,
-        reader_unanswered=sum(
-            not record.is_write and record.status != "answered" for record in records
+        rounds=dict(sorted(Counter(p.status for p in proposals).items())),
+        median_cluster_coverage=(
+            statistics.median([s for s in shares if s is not None])
+            if any(s is not None for s in shares)
+            else None
         ),
-        input_tokens=sum(record.input_tokens for record in records),
-        output_tokens=sum(record.output_tokens for record in records),
+        writer_calls=len(trace),
+        writer_input_tokens=sum(t.input_tokens for t in trace),
+        writer_output_tokens=sum(t.output_tokens for t in trace),
+        decisions=decisions,
+        decisions_unanswered=sum(a.status != "answered" for a in assignments),
+        decider_input_tokens=sum(a.input_tokens for a in assignments),
+        decider_output_tokens=sum(a.output_tokens for a in assignments),
+        assign_elapsed_s=assign_s,
+        decisions_per_s=decisions / assign_s if assign_s > 0 else None,
+        elapsed_s=elapsed_s,
     )
-
-
-def _median(estimates: Iterable[Estimate | None]) -> float | None:
-    return _median_of(
-        [e.share for e in estimates if e is not None and e.share is not None]
-    )
-
-
-def _median_of(values: Sequence[float]) -> float | None:
-    return statistics.median(values) if values else None

@@ -19,7 +19,7 @@ class ScriptedWriterConfig(WriterConfig):
     """Settings of the `scripted` writer."""
 
     replies: list[dict[str, Any]] = Field(
-        default=[{"narrative": "A scripted writer wrote this sentence."}],
+        default=[{"narratives": ["A scripted writer wrote this sentence."]}],
         min_length=1,
         description="returned in order, from the first again after the last",
     )

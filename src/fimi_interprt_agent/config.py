@@ -25,6 +25,10 @@ from fimi_interprt_agent.pipeline.models.writers.base import WriterConfig, Write
 from fimi_interprt_agent.pipeline.steps.naming.steps import NamingConfig
 from fimi_interprt_agent.pipeline.steps.placement.steps import PlacementConfig
 from fimi_interprt_agent.pipeline.steps.sampling.sets import SamplingConfig
+from fimi_interprt_agent.pipeline.steps.support.steps import (
+    AssignConfig,
+    SupportConfig,
+)
 
 
 class EntryConfig(Schema):
@@ -95,9 +99,16 @@ class NameClustersConfig(EntryConfig):
         default=None,
         description="folder the manifest's files must lie in; null: the project root",
     )
+    placements_dir: Path | None = Field(
+        default=None,
+        description="a place-clusters run folder: dropped clusters are skipped, only "
+        "on-topic members read, and a topic's clusters share their candidates; null: "
+        "each cluster alone with all its members",
+    )
     sampling: SamplingConfig = SamplingConfig()
     naming: NamingConfig = NamingConfig()
-    concurrency: PositiveInt = Field(default=8, description="reader calls at once")
+    support: SupportConfig = SupportConfig()
+    concurrency: PositiveInt = Field(default=32, description="System 1 calls at once")
     limit_clusters: PositiveInt | None = Field(
         default=None, description="name only the first N clusters by id; null: all"
     )
@@ -142,6 +153,33 @@ class PlaceClustersConfig(EntryConfig):
         return DeciderFactory.validate(data)
 
 
+class MatchNarrativesConfig(EntryConfig):
+    """Entry config of `fimi-interprt-agent-match-narratives`."""
+
+    narratives: Path = Field(
+        description="parquet table; every row is matched, whatever its "
+        "name-clusters status"
+    )
+    narrative_id_column: str = "id"
+    sentence_column: str = "sentence"
+    messages: Path = Field(description="parquet table")
+    message_id_column: str = "id"
+    text_column: str = "text"
+    limit_messages: PositiveInt | None = Field(
+        default=None,
+        description="match only the first N messages of the table; null: all",
+    )
+    support: AssignConfig = AssignConfig()
+    concurrency: PositiveInt = Field(default=32, description="System 1 calls at once")
+    # SerializeAsAny keeps the kind's own fields in the run's config.yaml.
+    system_one: SerializeAsAny[DeciderConfig]
+
+    @field_validator("system_one", mode="before")
+    @classmethod
+    def _decider_by_kind(cls, data: Mapping[str, Any] | KindConfig) -> KindConfig:
+        return DeciderFactory.validate(data)
+
+
 GENERATED = (
     ConfigFile("defaults/run.yaml", MainConfig),
     ConfigFile(
@@ -157,5 +195,8 @@ GENERATED = (
         "defaults/place_clusters.yaml",
         PlaceClustersConfig,
         groups=("system_one", "system_two"),
+    ),
+    ConfigFile(
+        "defaults/match_narratives.yaml", MatchNarrativesConfig, groups=("system_one",)
     ),
 )

@@ -111,6 +111,7 @@ def main(dict_cfg: DictConfig) -> None:
         taxonomy=taxonomy,
         system_one=system_one,
         with_examples=cfg.placement.with_examples,
+        passage_chars=cfg.placement.passage_chars,
         concurrency=cfg.concurrency,
     )
     read_elapsed_s = time.perf_counter() - start_s
