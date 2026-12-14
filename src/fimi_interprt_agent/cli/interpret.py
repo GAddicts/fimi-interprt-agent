@@ -430,6 +430,12 @@ def _echo(
             f"{stages['naming']['incomplete']} selected narratives incomplete: their "
             "comparison with the rest of their topic did not fit support.max_decisions"
         )
+    if stages["naming"].get("sampled"):
+        click.echo(
+            f"{stages['naming']['sampled']} selected narratives sampled: compared "
+            "with only a sample of the rest of their topic "
+            "(support.stage_b_sample_share)"
+        )
     if confirmed is not None:
         click.echo(naming_steps.confirm_line(confirmed))
     evidence, summary = stages["evidence"], stages["summary"]

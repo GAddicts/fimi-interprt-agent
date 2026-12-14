@@ -175,6 +175,15 @@ expected figures of the scopes after it; scopes resumed from a checkpoint count 
 then compares the selected ones with the texts in no cluster the same way. A pick left out keeps its stage A support,
 `narratives.parquet` marks it `complete=false`, and `summary.json` counts the selected ones as `incomplete`.
 
+Below `support.stage_b_sample_share` 1, stage B runs in two passes: every pick is first compared with a sample of its
+texts outside its neighbourhood (`naming/steps.py`'s `split_sample`, drawn with its cluster's generator; a pick with
+at most 20 such texts takes them all), all samples in one pass, then the picks whose sample holds at least
+`support.stage_b_min_sample_support` supporting families (`find_going_on`) with the rest in a second. Each pass runs within
+the budget as above, so the two together never exceed it. A pick that stops after its sample keeps the support found
+so far, uncounted beyond it: `narratives.parquet` marks it `sampled=true`, `summary.json` counts the selected ones as
+`sampled`, and `stage_b_sampled` logs each scope's picks, those sampled only and the pairs of each pass. The guard's
+figures still count every stage B text.
+
 ## Checkpoints
 
 `naming/stage.py` writes each scope to `<run_dir>/scopes/<scope>/` as soon as it is named: its rows of
@@ -187,7 +196,9 @@ so a killed run leaves none that looks finished; a scope id that is not a plain 
 fingerprint equals the current one: `name` copies its folder and reads its result instead of naming it
 (`scope_resumed`); one that differs is named again (`scope_checkpoint_stale`, with the keys that differ), and one
 without `scope.json` too. `support.max_decisions`, `support.expected_pick_share`, the confirmation settings and
-`naming.resume_dir` stay out of the fingerprint: they change what a run may spend, never what a scope finds. The final
+`naming.resume_dir` stay out of the fingerprint: they change what a run may spend, never what a scope finds. The two
+sample-first settings stay out of it while `support.stage_b_sample_share` is 1, so checkpoints written before they
+existed still match. The final
 tables are written from every scope's result in scope order, so a resumed run writes the tables an uninterrupted one
 does, but for the times of the calls and whatever a binding `support.max_decisions` changes.
 

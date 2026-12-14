@@ -72,10 +72,12 @@ def name_scope(
     clusters with at least `min_uncovered` families no candidate they were
     compared with supports propose again from those. The cover then picks from
     those supports. Stage B: each picked candidate is compared with the scope's
-    texts it was not compared with yet, and every candidate is judged, only the
-    picked ones selectable. Last, the scope's texts in no cluster are compared
-    with the selected candidates. `rngs` holds each cluster's own generator;
-    `info` maps message ids to their metadata.
+    texts it was not compared with yet (below `stage_b_sample_share` 1, first a
+    sample drawn with its cluster's generator, and the rest only when the sample
+    states it enough), and every candidate is judged, only the picked ones
+    selectable. Last, the scope's texts in no cluster are compared with the
+    selected candidates. `rngs` holds each cluster's own generator; `info` maps
+    message ids to their metadata.
 
     `max_decisions` bounds the scope's comparisons: stage B and the texts in no
     cluster run within what stage A leaves of it, the picked candidates with the
@@ -94,6 +96,7 @@ def name_scope(
         naming=naming,
         support=support,
         concurrency=concurrency,
+        rngs=rngs,
         max_decisions=max_decisions,
     )
     for round_number in range(1, naming.rounds + 1):
@@ -146,6 +149,7 @@ class _Run:
     naming: NamingConfig
     support: SupportConfig
     concurrency: int
+    rngs: Mapping[str, np.random.Generator]
     max_decisions: int | None = None
     candidates: list[Candidate] = field(factory=list)
     assignments: list[Assignment] = field(factory=list)
@@ -159,6 +163,7 @@ class _Run:
     kinds: dict[str, KindAnswer] = field(factory=dict)
     kind_answers: list[asking.Answer] = field(factory=list)
     incomplete: set[str] = field(factory=set)
+    sampled: set[str] = field(factory=set)
 
     def supported(self) -> frozenset[str]:
         """Return the texts a candidate of an explaining kind is supported by."""
@@ -343,17 +348,20 @@ class _Run:
             if a.narrative_id in asked:
                 asked[a.narrative_id].add(a.representative_id)
         by_id = {c.id: c for c in self.candidates}
-        lacking = {
-            i: [u for u in self.scope.units if u.representative_id not in asked[i]]
-            for i in picked
-        }
+        first: dict[str, list[Unit]] = {}
+        rest: dict[str, list[Unit]] = {}
+        for i in picked:
+            lacking = [
+                u for u in self.scope.units if u.representative_id not in asked[i]
+            ]
+            first[i], rest[i] = steps.split_sample(
+                lacking, settings=self.support, rng=self.rngs[str(by_id[i].cluster_id)]
+            )
         chosen = self._within_budget(
             sorted(picked, key=lambda i: -len(support.get(i, frozenset()))),
-            {i: self._cost(units) for i, units in lacking.items()},
+            {i: self._cost(units) for i, units in first.items()},
         )
-        groups = [
-            ([by_id[i]], lacking[i]) for i in picked if i in chosen and lacking[i]
-        ]
+        groups = [([by_id[i]], first[i]) for i in picked if i in chosen and first[i]]
         kinds = self.kind_map()
         log.info(
             "scope_picked",
@@ -370,7 +378,40 @@ class _Run:
             ),
         )
         self._assign("stage_b", groups)
+        if self.support.samples_first:
+            self._ask_rest(picked, chosen, rest)
         return picked
+
+    def _ask_rest(
+        self,
+        picked: Sequence[str],
+        chosen: set[str],
+        rest: Mapping[str, Sequence[Unit]],
+    ) -> None:
+        """Compare the picks whose sample stated them enough with their rest.
+
+        The others asked about their sample are marked sampled; within the
+        budget, the most supported so far first, the rest stay incomplete.
+        """
+        sample = list(self.stages["stage_b"])
+        rest = {i: units for i, units in rest.items() if i in chosen}
+        going = steps.find_going_on(rest, sample, settings=self.support)
+        self.sampled |= {i for i, units in rest.items() if units} - set(going)
+        support = support_steps.supporting(self.assignments)
+        taken = self._within_budget(
+            sorted(going, key=lambda i: -len(support.get(i, frozenset()))),
+            {i: self._cost(rest[i]) for i in going},
+        )
+        by_id = {c.id: c for c in self.candidates}
+        self._assign("stage_b", [([by_id[i]], rest[i]) for i in going if i in taken])
+        log.info(
+            "stage_b_sampled",
+            scope=self.scope.id,
+            picked=len(picked),
+            sampled_only=len(self.sampled),
+            sample_pairs=len(sample),
+            rest_pairs=len(self.stages["stage_b"]) - len(sample),
+        )
 
     def _cost(self, units: Sequence[Unit]) -> int:
         if self.max_decisions is None:
@@ -501,6 +542,7 @@ class _Run:
                 unclustered=self._decisions("unclustered"),
             ),
             incomplete=frozenset(self.incomplete),
+            sampled=frozenset(self.sampled),
         )
 
 

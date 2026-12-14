@@ -280,6 +280,7 @@ def name(
             unclustered=len(scope.unclustered),
             candidates=len(result.candidates),
             incomplete=len(result.incomplete),
+            sampled=len(result.sampled),
             decisions=asdict(result.decisions),
         )
         spent += (

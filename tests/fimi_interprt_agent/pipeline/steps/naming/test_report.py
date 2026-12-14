@@ -184,6 +184,7 @@ def test_a_run_writes_its_tables_and_coverage_by_family_and_by_message(tmp_path)
         "earliest",
         "share",
         "complete",
+        "sampled",
     ]
     assert pq.read_table(tmp_path / "assignments.parquet").num_rows == 3
     rows = pq.read_table(tmp_path / "clusters.parquet").to_pylist()
@@ -208,6 +209,7 @@ def test_a_checkpoint_reads_back_the_result_and_fingerprint_it_stored(tmp_path):
         kinds={"a-r1-1": KindAnswer("framing", 0.75)},
         decisions=StageDecisions(1, 2, 0, 0),
         incomplete=frozenset({"a-r1-1"}),
+        sampled=frozenset({"a-r1-1"}),
     )
     clusters = [steps.cluster_figures("a", 4, result)]
 
@@ -220,6 +222,35 @@ def test_a_checkpoint_reads_back_the_result_and_fingerprint_it_stored(tmp_path):
     assert stored == {"t": {"scope": "t", "seed": 0}}
     assert found.result == result
     assert not list((tmp_path / "scopes").glob(".*"))
+
+
+def test_a_sampled_pick_is_marked_apart_from_a_budget_incomplete_one(tmp_path):
+    result = evolve(_result(), sampled=frozenset({"a-r1-1"}))
+    clusters = [steps.cluster_figures("a", 4, result)]
+
+    report.write(
+        [result], clusters, steps.summarise([result], clusters, elapsed_s=1.0), tmp_path
+    )
+
+    row = pq.read_table(tmp_path / "narratives.parquet").to_pylist()[0]
+    assert (row["sampled"], row["complete"]) == (True, True)
+    written = json.loads((tmp_path / "summary.json").read_text("utf-8"))
+    assert (written["sampled"], written["incomplete"]) == (1, 0)
+
+
+def test_a_checkpoint_stored_before_sampling_reads_back_with_none_sampled(tmp_path):
+    result = _result()
+    clusters = [steps.cluster_figures("a", 4, result)]
+    folder = report.write_checkpoint(
+        result, clusters, fingerprint={"scope": "t"}, run_dir=tmp_path
+    )
+    stored = json.loads((folder / "result.json").read_text("utf-8"))
+    del stored["sampled"]
+    (folder / "result.json").write_text(json.dumps(stored), "utf-8")
+
+    found = report.read_checkpoint(tmp_path, "t")
+
+    assert found.result == result
 
 
 def _judged_run(write_table, folder):

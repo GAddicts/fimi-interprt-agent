@@ -20,9 +20,11 @@ from fimi_interprt_agent.pipeline.steps.naming.steps import (
 )
 from fimi_interprt_agent.pipeline.steps.sampling.families import Family
 from fimi_interprt_agent.pipeline.steps.support.steps import (
+    Assignment,
     Confirmation,
     SupportConfig,
     Unit,
+    Verdict,
 )
 
 SETTINGS = NamingConfig(sample_size=4, candidates_per_cluster=2)
@@ -335,6 +337,90 @@ def test_a_fingerprint_ignores_the_resume_folder_budget_and_confirmation(tmp_pat
     )
 
     assert changed == _fingerprint(scope)
+
+
+def test_a_fingerprint_changes_with_either_sample_first_setting_once_it_is_on():
+    scope = Scope("t", (_cluster(3),))
+    tenth = SupportConfig(stage_b_sample_share=0.1)
+
+    found = {
+        "tenth": _fingerprint(scope, support=tenth),
+        "fifth": _fingerprint(scope, support=SupportConfig(stage_b_sample_share=0.2)),
+        "three": _fingerprint(
+            scope, support=tenth.model_copy(update={"stage_b_min_sample_support": 3})
+        ),
+        "off": _fingerprint(scope),
+    }
+
+    assert steps.stale_keys(found["tenth"], found["fifth"]) == ["support"]
+    assert steps.stale_keys(found["tenth"], found["three"]) == ["support"]
+    assert steps.stale_keys(found["tenth"], found["off"]) == ["support"]
+
+
+def test_while_the_sample_first_rule_is_off_the_fingerprint_leaves_it_out():
+    scope = Scope("t", (_cluster(3),))
+
+    changed = _fingerprint(scope, support=SupportConfig(stage_b_min_sample_support=5))
+
+    assert changed == _fingerprint(scope)
+    assert "stage_b_sample_share" not in changed["support"]
+
+
+def _units(n: int) -> list[Unit]:
+    return [Unit(f"u{i}", (f"u{i}",), "c") for i in range(n)]
+
+
+@pytest.mark.parametrize(
+    ("count", "share", "size"),
+    [(100, 0.1, 10), (101, 0.1, 11), (21, 0.1, 3), (20, 0.1, 20), (100, 1.0, 100)],
+)
+def test_the_sample_is_the_share_rounded_up_or_all_texts_when_few(count, share, size):
+    settings = SupportConfig(stage_b_sample_share=share)
+
+    assert steps.count_sample(count, settings=settings) == size
+
+
+def test_the_same_seed_draws_the_same_sample_and_the_rest_is_what_it_left():
+    settings = SupportConfig(stage_b_sample_share=0.1)
+    units = _units(50)
+
+    first = steps.split_sample(units, settings=settings, rng=np.random.default_rng(3))
+    again = steps.split_sample(units, settings=settings, rng=np.random.default_rng(3))
+
+    sample, rest = first
+    assert first == again
+    assert len(sample) == 5
+    assert sorted(sample + rest, key=units.index) == units
+
+
+def test_a_small_candidate_is_asked_in_full_without_drawing():
+    rng = np.random.default_rng(3)
+    settings = SupportConfig(stage_b_sample_share=0.1)
+
+    found = steps.split_sample(_units(20), settings=settings, rng=rng)
+
+    assert found == (_units(20), [])
+    assert rng.random() == np.random.default_rng(3).random()
+
+
+def _verdict(narrative_id: str, rep: str, verdict: Verdict) -> Assignment:
+    return Assignment(narrative_id, rep, "answered", verdict, 1.0, 0.0, None, 1, 1, 1)
+
+
+def test_a_candidate_goes_on_once_its_sample_reaches_the_least_support():
+    rest = {"x": _units(1), "y": _units(1), "z": [], "w": _units(1)}
+    sample = [
+        _verdict("x", "s1", "states"),
+        _verdict("x", "s2", "states"),
+        _verdict("y", "s1", "states"),
+        _verdict("y", "s2", "disputes"),
+        _verdict("z", "s1", "states"),
+        _verdict("z", "s2", "states"),
+    ]
+
+    found = steps.find_going_on(rest, sample, settings=SupportConfig())
+
+    assert found == ["x"]
 
 
 def test_only_scopes_whose_stored_fingerprint_is_equal_are_resumed():

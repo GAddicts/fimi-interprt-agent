@@ -135,6 +135,22 @@ class SupportConfig(AssignConfig):
         description="provisional; the decisions guard expects the cover to pick "
         "this share of the candidates; two measured runs selected 22% and 29%",
     )
+    stage_b_sample_share: float = Field(
+        default=1.0,
+        gt=0,
+        le=1,
+        description="provisional; below 1, a picked candidate is first compared "
+        "with this share of its topic's texts outside its neighbourhood, drawn at "
+        "random, and with the rest only as stage_b_min_sample_support says; with "
+        "at most 20 such texts, all at once; the max_decisions estimate still "
+        "counts all of them",
+    )
+    stage_b_min_sample_support: PositiveInt = Field(
+        default=2,
+        description="provisional; fewer supporting families in its sample: a "
+        "picked candidate is not compared with the rest, is marked sampled and "
+        "keeps the support found so far",
+    )
     confirm_statuses: list[NarrativeStatus] = Field(
         default=["selected"],
         description="used only with confirm",
@@ -151,6 +167,11 @@ class SupportConfig(AssignConfig):
         "review as unconfirmed when it confirms fewer than min_support_texts "
         "families, or a share of the families it answered about below this",
     )
+
+    @property
+    def samples_first(self) -> bool:
+        """Tell whether stage B asks a sample of a candidate's texts first."""
+        return self.stage_b_sample_share < 1
 
 
 @frozen

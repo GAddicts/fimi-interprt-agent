@@ -79,6 +79,7 @@ _NARRATIVES_SCHEMA = pa.schema(
         ("earliest", pa.timestamp("us", tz="UTC")),
         ("share", pa.float64()),
         ("complete", pa.bool_()),
+        ("sampled", pa.bool_()),
     ]
 )
 _CLUSTERS_SCHEMA = pa.schema(
@@ -416,6 +417,8 @@ def _result_of(raw: Mapping[str, Any]) -> ScopeResult:
         decisions=StageDecisions(**raw["decisions"]),
         kinds={i: KindAnswer(**k) for i, k in raw["kinds"].items()},
         incomplete=frozenset(raw["incomplete"]),
+        # Checkpoints written before the sample-first rule hold no `sampled`.
+        sampled=frozenset(raw.get("sampled", ())),
     )
 
 
@@ -446,6 +449,7 @@ def _narrative_row(result: ScopeResult, candidate: Candidate) -> dict[str, objec
         "earliest": figures.earliest,
         "share": figures.share,
         "complete": candidate.id not in result.incomplete,
+        "sampled": candidate.id in result.sampled,
     }
 
 

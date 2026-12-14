@@ -56,6 +56,11 @@ _CLAIMS_SCHEMA: Mapping[str, Any] = {
 }
 # A claim must be stated by at least two shown texts, so fewer cannot carry one.
 _MIN_SHOWN = 2
+# A picked candidate with at most this many texts outside its neighbourhood is
+# compared with all of them at once: a tenth of fewer is too few to tell.
+_ASK_ALL_UP_TO_TEXTS = 20
+# The sample-first rule's settings, which change nothing while it is off.
+_SAMPLE_RULE = frozenset({"stage_b_sample_share", "stage_b_min_sample_support"})
 
 
 class NamingConfig(Schema):
@@ -344,6 +349,56 @@ def check_estimate(found: Estimate, *, settings: SupportConfig) -> None:
         )
 
 
+def count_sample(count: int, *, settings: SupportConfig) -> int:
+    """Return how many of a picked candidate's `count` stage B texts are asked first.
+
+    All of them when `stage_b_sample_share` is 1 or `count` is at most 20; else
+    `ceil(stage_b_sample_share * count)`.
+    """
+    if not settings.samples_first or count <= _ASK_ALL_UP_TO_TEXTS:
+        return count
+    return math.ceil(settings.stage_b_sample_share * count)
+
+
+def split_sample(
+    units: Sequence[Unit], *, settings: SupportConfig, rng: np.random.Generator
+) -> tuple[list[Unit], list[Unit]]:
+    """Return a picked candidate's stage B units asked first and those left after.
+
+    The first are drawn without replacement, `count_sample` of them; both keep
+    the order of `units`. Nothing is drawn from `rng` when all are asked at once.
+    """
+    size = count_sample(len(units), settings=settings)
+    if size >= len(units):
+        return list(units), []
+    drawn = set(rng.choice(len(units), size=size, replace=False).tolist())
+    return (
+        [u for i, u in enumerate(units) if i in drawn],
+        [u for i, u in enumerate(units) if i not in drawn],
+    )
+
+
+def find_going_on(
+    rest: Mapping[str, Sequence[Unit]],
+    sample: Sequence[Assignment],
+    *,
+    settings: SupportConfig,
+) -> list[str]:
+    """Return the candidates of `rest` to compare with their rest, in its order.
+
+    `rest` maps each picked candidate to its units left after the sample, and
+    `sample` holds the sample's verdicts. A candidate goes on when its rest is
+    not empty and at least `stage_b_min_sample_support` texts of its sample state
+    it.
+    """
+    found = Counter(a.narrative_id for a in sample if a.supports)
+    return [
+        i
+        for i, units in rest.items()
+        if units and found[i] >= settings.stage_b_min_sample_support
+    ]
+
+
 # Support settings that change what a run may spend or what confirmation asks,
 # never what naming one scope finds.
 _NOT_NAMING = frozenset(
@@ -374,7 +429,12 @@ def fingerprint(
 
     `writer_model` and `decider_model` are `model_name`s; `resume_dir` and the support
     settings in `_NOT_NAMING` are left out, so changing them keeps a checkpoint.
+    So are the sample-first settings while `stage_b_sample_share` is 1, so a
+    checkpoint written before they existed still matches.
     """
+    left_out = set(_NOT_NAMING)
+    if not support.samples_first:
+        left_out |= _SAMPLE_RULE
     texts = {
         "clusters": [
             [
@@ -393,7 +453,7 @@ def fingerprint(
         "unclustered": len(scope.unclustered),
         "texts": _digest(texts),
         "naming": naming.model_dump(mode="json", exclude={"resume_dir"}),
-        "support": support.model_dump(mode="json", exclude=set(_NOT_NAMING)),
+        "support": support.model_dump(mode="json", exclude=left_out),
         "prompts": {
             "propose": prompts.propose.version,
             "attribution": _digest([p.line for p in prompts.attribution]),
@@ -766,7 +826,9 @@ class ScopeResult:
     `assign_elapsed_s` is the time System 1 took over the scope's assignments;
     `decisions` counts its decisions by stage. `incomplete` holds the picked
     candidates whose comparison with the rest of the scope or with its texts in
-    no cluster did not fit `max_decisions`.
+    no cluster did not fit `max_decisions`. `sampled` holds the picked candidates
+    compared with only a sample of the texts outside their neighbourhood, too
+    few of which stated them (`stage_b_sample_share`).
     """
 
     scope: Scope
@@ -780,6 +842,7 @@ class ScopeResult:
     decisions: StageDecisions = StageDecisions()
     kinds: Mapping[str, KindAnswer] = field(factory=dict)
     incomplete: frozenset[str] = frozenset()
+    sampled: frozenset[str] = frozenset()
 
     @property
     def covered(self) -> frozenset[str]:
@@ -898,7 +961,8 @@ class Summary:
     when the denominator is 0. `coverage_by_kind` gives both shares for the
     selected narratives of each kind alone, `candidates_by_kind` the statuses of
     each kind. `incomplete` counts the selected narratives whose comparison
-    with the rest of their topic did not fit `max_decisions`.
+    with the rest of their topic did not fit `max_decisions`; `sampled` those
+    compared with only a sample of it (`ScopeResult.sampled`).
     `decisions_by_stage` splits `decisions`;
     `decisions_per_s` is over the time System 1 assigned.
     """
@@ -913,6 +977,7 @@ class Summary:
     coverage_by_kind: Mapping[str, KindCoverage]
     review_reasons: Mapping[str, int]
     incomplete: int
+    sampled: int
     rounds: Mapping[str, int]
     median_cluster_coverage: float | None
     unclustered_read: int
@@ -995,6 +1060,9 @@ def summarise(
         ),
         incomplete=sum(
             r.judgements[c].status == "selected" for r in results for c in r.incomplete
+        ),
+        sampled=sum(
+            r.judgements[c].status == "selected" for r in results for c in r.sampled
         ),
         rounds=dict(sorted(Counter(p.status for p in proposals).items())),
         median_cluster_coverage=(

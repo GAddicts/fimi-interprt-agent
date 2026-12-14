@@ -181,6 +181,11 @@ def _echo(
             f"{summary.incomplete} selected narratives incomplete: their comparison "
             "with the rest of their topic did not fit support.max_decisions"
         )
+    if summary.sampled:
+        click.echo(
+            f"{summary.sampled} selected narratives sampled: compared with only a "
+            "sample of the rest of their topic (support.stage_b_sample_share)"
+        )
     if confirmed is not None:
         click.echo(steps.confirm_line(confirmed))
     click.echo(f"results in {run_dir}")

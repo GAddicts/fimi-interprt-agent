@@ -54,6 +54,8 @@ support:
   generic_share: 0.8  # provisional; a candidate supported by more than this share of its scope's families is kept for review as too_broad, never selected; at 0.5 a topic's central interpretation was set aside
   scope_neighbours: 5  # provisional; a candidate is first compared only with the texts of its own cluster and of this many clusters of its topic with the most similar centroids, and with the rest of the topic once the cover picks it; null: every candidate with the whole topic at once
   expected_pick_share: 0.25  # provisional; the decisions guard expects the cover to pick this share of the candidates; two measured runs selected 22% and 29%
+  stage_b_sample_share: 1.0  # provisional; below 1, a picked candidate is first compared with this share of its topic's texts outside its neighbourhood, drawn at random, and with the rest only as stage_b_min_sample_support says; with at most 20 such texts, all at once; the max_decisions estimate still counts all of them
+  stage_b_min_sample_support: 2  # provisional; fewer supporting families in its sample: a picked candidate is not compared with the rest, is marked sampled and keeps the support found so far
   confirm_statuses: ["selected"]  # used only with confirm
   confirm_kinds: ["framing", "statement", "event", "unknown"]  # used only with confirm
   min_confirmed_share: 0.5  # provisional; a selected narrative System 2 read goes to review as unconfirmed when it confirms fewer than min_support_texts families, or a share of the families it answered about below this

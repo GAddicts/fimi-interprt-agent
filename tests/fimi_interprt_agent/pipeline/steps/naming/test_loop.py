@@ -312,7 +312,7 @@ def _name_scoped(
         info={},
         with_sources=False,
         concurrency=2,
-        rngs={c: np.random.default_rng(0) for c in "abc"},
+        rngs={c: np.random.default_rng(0) for c in "abcz"},
         max_failed_share=max_failed_share,
         max_decisions=max_decisions,
     )
@@ -454,3 +454,75 @@ def test_coverage_is_reported_for_each_kind_and_for_all_together():
         (0.0, 1.0),
     ]
     assert summary.candidates_by_kind["event"]["selected"] == 1
+
+
+# Clusters a and b are neighbours; z holds 30 texts outside their neighbourhood,
+# so the picks of a and b each have 30 stage B texts and z's pick has 2.
+def _wide(z_word: str) -> dict[str, str]:
+    return {
+        "a1": "alpha one",
+        "a2": "alpha two",
+        "b1": "beta one",
+        "b2": "beta two",
+        **{f"z{k:02}": f"zeta {z_word} {k}" for k in range(30)},
+    }
+
+
+WIDE_NEIGHBOURS = {"a": ("b",), "b": ("a",), "z": ("b",)}
+TENTH = SupportConfig(
+    min_support_texts=1, min_gain=1, generic_share=1.0, stage_b_sample_share=0.1
+)
+
+
+def _name_wide(texts, *, support=SUPPORT, max_decisions=None):
+    return _name_scoped(
+        _scoped(WIDE_NEIGHBOURS, texts=texts),
+        support,
+        texts=texts,
+        max_decisions=max_decisions,
+    )
+
+
+def test_by_default_every_pick_is_compared_with_its_whole_topic():
+    texts = _wide("plain")
+
+    result = _name_wide(texts)
+
+    assert len(_compared(result, "b-r1-1")) == 34
+    assert result.sampled == frozenset()
+    assert result.decisions.stage_b == 30 + 30 + 2
+
+
+def test_a_pick_its_sample_does_not_state_is_marked_sampled_and_asked_no_more():
+    texts = _wide("plain")
+
+    result = _name_wide(texts, support=TENTH)
+
+    # Stage A read b's four neighbourhood texts, the sample three of z's 30.
+    assert len(_compared(result, "b-r1-1")) == 4 + 3
+    assert result.sampled == frozenset({"a-r1-1", "b-r1-1"})
+    assert result.decisions.stage_b == 3 + 3 + 2
+    assert result.assignments == _name_wide(texts, support=TENTH).assignments
+
+
+def test_a_pick_its_sample_states_gets_the_support_it_gets_without_the_rule():
+    texts = _wide("alpha")
+
+    whole = _name_wide(texts)
+    sampled = _name_wide(texts, support=TENTH)
+
+    assert sampled.figures["a-r1-1"] == whole.figures["a-r1-1"]
+    assert sampled.figures["a-r1-1"].families == 32
+    assert sampled.sampled == frozenset({"b-r1-1"})
+
+
+def test_the_budget_bounds_the_sample_and_the_rest_together():
+    texts = _wide("alpha")
+    # Stage A: a and b against 4 texts each, z against its 30 and b's 2.
+    stage_a = 4 + 4 + 32
+
+    result = _name_wide(texts, support=TENTH, max_decisions=stage_a + 10)
+
+    assert result.decisions.stage_a + result.decisions.stage_b <= stage_a + 10
+    assert result.incomplete == frozenset({"a-r1-1"})
+    assert result.sampled == frozenset({"b-r1-1"})
