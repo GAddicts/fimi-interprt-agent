@@ -26,6 +26,7 @@ from fimi_interprt_agent.pipeline.steps.support.steps import (
 )
 
 SETTINGS = NamingConfig(sample_size=4, candidates_per_cluster=2)
+PROMPTS = steps.Prompts(propose=Prompt("propose", "sys", "v1"), attribution=())
 PLACEMENTS = Placements(topics={"a": "t1", "b": "t1"}, on_topic=frozenset({"r1"}))
 FAMILIES = (Family("r1", ("r1", "m1")), Family("r2", ("r2",)))
 
@@ -294,3 +295,83 @@ def test_confirmed_cover_counts_by_cluster_only_confirmed_support_of_selected_on
         "a": steps.ConfirmedCover(families=1, messages=2),
         None: steps.ConfirmedCover(families=1, messages=1),
     }
+
+
+def _fingerprint(scope: Scope, **changes) -> dict:
+    settings = {
+        "naming": SETTINGS,
+        "support": SupportConfig(),
+        "prompts": PROMPTS,
+        "writer_model": "w",
+        "decider_model": "d",
+        "seed": 0,
+    }
+    return steps.fingerprint(scope, **{**settings, **changes})
+
+
+def test_a_fingerprint_changes_with_the_clusters_of_its_scope_and_with_settings():
+    scope = Scope("t", (_cluster(3),))
+    other = ScopeCluster("d", (Unit("v", ("v",), "d"),), (), members=1)
+    before = _fingerprint(scope)
+
+    grown = _fingerprint(Scope("t", (_cluster(3), other)))
+    more_rounds = _fingerprint(scope, naming=SETTINGS.model_copy(update={"rounds": 3}))
+    prompted = _fingerprint(
+        scope, prompts=steps.Prompts(Prompt("propose", "new", "v2"), ())
+    )
+
+    assert steps.stale_keys(grown, before) == ["clusters", "texts"]
+    assert steps.stale_keys(more_rounds, before) == ["naming"]
+    assert steps.stale_keys(prompted, before) == ["prompts"]
+
+
+def test_a_fingerprint_ignores_the_resume_folder_budget_and_confirmation(tmp_path):
+    scope = Scope("t", (_cluster(3),))
+
+    changed = _fingerprint(
+        scope,
+        naming=SETTINGS.model_copy(update={"resume_dir": tmp_path}),
+        support=SupportConfig(max_decisions=7, confirm=True),
+    )
+
+    assert changed == _fingerprint(scope)
+
+
+def test_only_scopes_whose_stored_fingerprint_is_equal_are_resumed():
+    current = {"a": {"seed": 0}, "b": {"seed": 0}, "c": {"seed": 0}}
+    stored = {"a": {"seed": 0}, "b": {"seed": 1}}
+
+    found = steps.plan_resume(current, stored)
+
+    assert found.resumed == {"a"}
+    assert dict(found.stale) == {"b": ("seed",)}
+
+
+def test_estimates_sum_by_stage():
+    found = steps.total([steps.Estimate(1, 2, 3, 1, 1), steps.Estimate(4, 5, 6, 2, 3)])
+
+    assert found == steps.Estimate(5, 7, 9, 3, 4)
+
+
+@pytest.mark.parametrize(
+    ("scope_id", "plain"),
+    [("economy", True), ("Migration / Security", False), ("..", False)],
+)
+def test_a_checkpoint_folder_name_is_the_scope_id_only_when_it_is_a_plain_name(
+    scope_id, plain
+):
+    name = steps.checkpoint_name(scope_id)
+
+    assert (name == scope_id) is plain
+    assert "/" not in name
+    assert not name.startswith(".")
+
+
+def test_a_model_name_holds_each_kind_and_model_and_leaves_addresses_out():
+    config = {
+        "kind": "cascade",
+        "first": {"kind": "systemone", "model": "m1", "base_url": "http://h:1"},
+        "second": {"kind": "anthropic", "model": "m2"},
+    }
+
+    assert steps.model_name(config) == "cascade (systemone m1) (anthropic m2)"

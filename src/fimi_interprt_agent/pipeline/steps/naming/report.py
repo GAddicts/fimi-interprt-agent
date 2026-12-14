@@ -1,8 +1,11 @@
-"""Read the prompt, phrases and placements; write narratives, clusters and the trace."""
+"""Read prompts, phrases and placements; write the tables and scope checkpoints."""
 
 import json
+import shutil
 from collections.abc import Collection, Mapping, Sequence
+from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -16,23 +19,35 @@ from fimi_interprt_agent.pipeline.steps.naming import steps
 from fimi_interprt_agent.pipeline.steps.naming.steps import (
     ClusterFigures,
     ConfirmedCover,
+    KindAnswer,
     Placements,
     Prompt,
     Prompts,
+    Proposal,
+    Scope,
+    ScopeCluster,
     ScopeResult,
+    StageDecisions,
     Summary,
+    TraceRecord,
 )
+from fimi_interprt_agent.pipeline.steps.sampling.passages import Passage
 from fimi_interprt_agent.pipeline.steps.support import report as support_report
 from fimi_interprt_agent.pipeline.steps.support.steps import (
     KINDS,
     STATUSES,
+    Assignment,
     Candidate,
     Confirmed,
+    Figures,
+    Judgement,
     Kind,
     MessageInfo,
     NarrativeStatus,
     Unit,
 )
+
+_CHECKPOINTS_DIR = "scopes"
 
 _NARRATIVES_FILE = "narratives.parquet"
 _CLUSTERS_FILE = "clusters.parquet"
@@ -41,6 +56,8 @@ _SUMMARY_FILE = "summary.json"
 _PHRASES_FILE = "attribution_phrases.txt"
 _PLACEMENTS_FILE = "placements.parquet"
 _MESSAGE_TOPICS_FILE = "message_topics.parquet"
+_RESULT_FILE = "result.json"
+_SCOPE_FILE = "scope.json"
 _NARRATIVES_SCHEMA = pa.schema(
     [
         ("id", pa.string()),
@@ -204,6 +221,16 @@ def write(
     run_dir: Path,
 ) -> None:
     """Write narratives, assignments, clusters, the trace and the summary."""
+    _write_tables(results, clusters, run_dir)
+    text = json.dumps(asdict(summary), ensure_ascii=False, indent=2)
+    (run_dir / _SUMMARY_FILE).write_text(text + "\n", encoding="utf-8")
+
+
+def _write_tables(
+    results: Sequence[ScopeResult],
+    clusters: Sequence[ClusterFigures],
+    folder: Path,
+) -> None:
     rows = [
         _narrative_row(result, candidate)
         for result in results
@@ -211,25 +238,185 @@ def write(
     ]
     pq.write_table(
         pa.Table.from_pylist(rows, schema=_NARRATIVES_SCHEMA),
-        run_dir / _NARRATIVES_FILE,
+        folder / _NARRATIVES_FILE,
     )
     units = [u for r in results for u in (*r.scope.units, *r.scope.unclustered)]
     support_report.write_assignments(
         [a for r in results for a in r.assignments],
         {u.representative_id: u.members for u in units},
-        run_dir / support_report.ASSIGNMENTS_FILE,
+        folder / support_report.ASSIGNMENTS_FILE,
         in_cluster={u.representative_id: u.cluster_id is not None for u in units},
     )
     pq.write_table(
         pa.Table.from_pylist([asdict(c) for c in clusters], schema=_CLUSTERS_SCHEMA),
-        run_dir / _CLUSTERS_FILE,
+        folder / _CLUSTERS_FILE,
     )
-    with (run_dir / _TRACE_FILE).open("w", encoding="utf-8") as trace:
+    with (folder / _TRACE_FILE).open("w", encoding="utf-8") as trace:
         for result in results:
             for record in result.trace:
                 trace.write(json.dumps(asdict(record), ensure_ascii=False) + "\n")
-    text = json.dumps(asdict(summary), ensure_ascii=False, indent=2)
-    (run_dir / _SUMMARY_FILE).write_text(text + "\n", encoding="utf-8")
+
+
+@frozen
+class Checkpoint:
+    """A named scope as an earlier run stored it: what it depended on, its result."""
+
+    fingerprint: Mapping[str, Any]
+    result: ScopeResult
+
+
+def write_checkpoint(
+    result: ScopeResult,
+    clusters: Sequence[ClusterFigures],
+    *,
+    fingerprint: Mapping[str, Any],
+    run_dir: Path,
+) -> Path:
+    """Write one named scope into `scopes/<name>/` of `run_dir`; return the folder.
+
+    The folder holds the scope's rows of the final tables, its whole result in
+    `result.json` and its fingerprint in `scope.json`. It is written under a
+    temporary name and renamed when complete, so a killed run leaves no folder
+    that looks finished.
+    """
+    folder = run_dir / _CHECKPOINTS_DIR / steps.checkpoint_name(result.scope.id)
+    part = _part_of(folder)
+    part.mkdir(parents=True)
+    _write_tables([result], clusters, part)
+    text = json.dumps(asdict(result), ensure_ascii=False, default=_json_of)
+    (part / _RESULT_FILE).write_text(text + "\n", encoding="utf-8")
+    text = json.dumps(fingerprint, ensure_ascii=False, indent=2)
+    (part / _SCOPE_FILE).write_text(text + "\n", encoding="utf-8")
+    _replace(part, folder)
+    return folder
+
+
+def copy_checkpoint(source_dir: Path, scope_id: str, *, run_dir: Path) -> Path:
+    """Copy a scope's checkpoint from the run folder `source_dir`; return the copy."""
+    name = steps.checkpoint_name(scope_id)
+    folder = run_dir / _CHECKPOINTS_DIR / name
+    part = _part_of(folder)
+    shutil.copytree(source_dir / _CHECKPOINTS_DIR / name, part)
+    _replace(part, folder)
+    return folder
+
+
+def _part_of(folder: Path) -> Path:
+    part = folder.with_name(f".{folder.name}.part")
+    if part.exists():
+        shutil.rmtree(part)
+    return part
+
+
+def _replace(part: Path, folder: Path) -> None:
+    if folder.exists():
+        shutil.rmtree(folder)
+    part.rename(folder)
+
+
+def read_fingerprints(
+    run_dir: Path, scope_ids: Sequence[str]
+) -> dict[str, Mapping[str, Any]]:
+    """Return the stored fingerprint of each of `scope_ids` with a complete checkpoint.
+
+    A folder without `scope.json` was never finished and is left out.
+
+    Raises:
+        DataError: `run_dir` is not a folder.
+    """
+    if not run_dir.is_dir():
+        raise DataError(
+            f"no run folder {run_dir}; point naming.resume_dir at the folder of an "
+            "interrupted name-clusters or interpret run, or set it to null"
+        )
+    found = {}
+    for scope_id in scope_ids:
+        path = (
+            run_dir / _CHECKPOINTS_DIR / steps.checkpoint_name(scope_id) / _SCOPE_FILE
+        )
+        if path.is_file():
+            found[scope_id] = json.loads(path.read_text(encoding="utf-8"))
+    return found
+
+
+def read_checkpoint(run_dir: Path, scope_id: str) -> Checkpoint:
+    """Return the checkpoint of `scope_id` that `read_fingerprints` found complete."""
+    folder = run_dir / _CHECKPOINTS_DIR / steps.checkpoint_name(scope_id)
+    stored = json.loads((folder / _SCOPE_FILE).read_text(encoding="utf-8"))
+    result = json.loads((folder / _RESULT_FILE).read_text(encoding="utf-8"))
+    return Checkpoint(stored, _result_of(result))
+
+
+def _json_of(value: object) -> str | list[Any]:
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, frozenset):
+        return sorted(value)
+    raise TypeError(f"{type(value).__name__} is not JSON serialisable")
+
+
+def _unit_of(raw: Mapping[str, Any]) -> Unit:
+    return Unit(raw["representative_id"], tuple(raw["members"]), raw["cluster_id"])
+
+
+def _result_of(raw: Mapping[str, Any]) -> ScopeResult:
+    """Return the result `write_checkpoint` stored, with its tuples, sets and times."""
+    scope = raw["scope"]
+    clusters = tuple(
+        ScopeCluster(
+            c["cluster_id"],
+            tuple(_unit_of(u) for u in c["units"]),
+            tuple(c["reading"]),
+            c["members"],
+            None if c["neighbours"] is None else tuple(c["neighbours"]),
+        )
+        for c in scope["clusters"]
+    )
+
+    def assignment(a: Mapping[str, Any]) -> Assignment:
+        passage = a["passage"]
+        return Assignment(
+            **{**a, "passage": None if passage is None else Passage(**passage)}
+        )
+
+    def figures(f: Mapping[str, Any]) -> Figures:
+        earliest = f["earliest"]
+        return Figures(
+            **{
+                **f,
+                "earliest": None
+                if earliest is None
+                else datetime.fromisoformat(earliest),
+            }
+        )
+
+    return ScopeResult(
+        scope=Scope(
+            scope["id"], clusters, tuple(_unit_of(u) for u in scope["unclustered"])
+        ),
+        candidates=tuple(Candidate(**c) for c in raw["candidates"]),
+        assignments=tuple(assignment(a) for a in raw["assignments"]),
+        judgements={i: Judgement(**j) for i, j in raw["judgements"].items()},
+        figures={i: figures(f) for i, f in raw["figures"].items()},
+        proposals=tuple(
+            Proposal(**{**p, "candidates": tuple(p["candidates"])})
+            for p in raw["proposals"]
+        ),
+        trace=tuple(
+            TraceRecord(
+                **{
+                    **t,
+                    "message_ids": tuple(t["message_ids"]),
+                    "claims": tuple(t["claims"]),
+                }
+            )
+            for t in raw["trace"]
+        ),
+        assign_elapsed_s=raw["assign_elapsed_s"],
+        decisions=StageDecisions(**raw["decisions"]),
+        kinds={i: KindAnswer(**k) for i, k in raw["kinds"].items()},
+        incomplete=frozenset(raw["incomplete"]),
+    )
 
 
 def _narrative_row(result: ScopeResult, candidate: Candidate) -> dict[str, object]:

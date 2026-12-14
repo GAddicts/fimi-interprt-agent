@@ -35,8 +35,8 @@ flowchart TD
         asking["pipeline/models/decisions/asking.py, questions.py<br/>asks many questions, the standard question"]:::side
         nsteps["pipeline/steps/naming/steps.py<br/>scopes, shown texts, requests, summary"]:::pure
         nloop["pipeline/steps/naming/loop.py<br/>proposes per cluster, assigns, selects for one scope"]:::side
-        nreport["pipeline/steps/naming/report.py<br/>reads prompt, phrases and placements; writes the tables"]:::side
-        nstage["pipeline/steps/naming/stage.py<br/>the naming stage the commands share: scopes, estimate, names, writes, confirms"]:::side
+        nreport["pipeline/steps/naming/report.py<br/>reads prompt, phrases and placements; writes the tables and scope checkpoints"]:::side
+        nstage["pipeline/steps/naming/stage.py<br/>the naming stage the commands share: scopes, estimate, names or resumes, writes, confirms"]:::side
         passages["pipeline/steps/sampling/passages.py<br/>splits a text into passages"]:::pure
         ssteps["pipeline/steps/support/steps.py<br/>verdicts, greedy cover, statuses, figures"]:::pure
         sloop["pipeline/steps/support/loop.py<br/>asks System 1 about every passage and candidate"]:::side
@@ -170,10 +170,26 @@ are not published.
 `naming/stage.py` refuses a run before any call when stage A (every candidate a cluster may propose against its
 neighbourhood) plus the expected stage B and texts in no cluster exceed `support.max_decisions`; the expected figures
 take `support.expected_pick_share` of the candidates as picked, and the message also gives the upper bounds. Each scope
-then gets what is left of `support.max_decisions` after the scopes before it, less stage A and the expected figures of
-the scopes after it; within it `naming/loop.py` completes the picks, most stage A support first, while they fit, and
+then gets what is left of `support.max_decisions` after the scopes named before it in this run, less stage A and the
+expected figures of the scopes after it; scopes resumed from a checkpoint count nowhere; within it `naming/loop.py` completes the picks, most stage A support first, while they fit, and
 then compares the selected ones with the texts in no cluster the same way. A pick left out keeps its stage A support,
 `narratives.parquet` marks it `complete=false`, and `summary.json` counts the selected ones as `incomplete`.
+
+## Checkpoints
+
+`naming/stage.py` writes each scope to `<run_dir>/scopes/<scope>/` as soon as it is named: its rows of
+`narratives.parquet`, `assignments.parquet`, `clusters.parquet` and `trace.jsonl`, its whole `ScopeResult` in
+`result.json` and, last, `scope.json`, its fingerprint (`naming/steps.py`'s `fingerprint`: the scope, its clusters
+with their member and family counts, a hash of its texts, the naming and support settings, the prompt versions, the
+writer's and decider's kind and model, the seed). The folder is written as `.<scope>.part` and renamed when complete,
+so a killed run leaves none that looks finished; a scope id that is not a plain file name gets a hash appended. With
+`naming.resume_dir`, `prepare` reads the fingerprints stored there, and `plan_resume` keeps each scope whose stored
+fingerprint equals the current one: `name` copies its folder and reads its result instead of naming it
+(`scope_resumed`); one that differs is named again (`scope_checkpoint_stale`, with the keys that differ), and one
+without `scope.json` too. `support.max_decisions`, `support.expected_pick_share`, the confirmation settings and
+`naming.resume_dir` stay out of the fingerprint: they change what a run may spend, never what a scope finds. The final
+tables are written from every scope's result in scope order, so a resumed run writes the tables an uninterrupted one
+does, but for the times of the calls and whatever a binding `support.max_decisions` changes.
 
 ## Confirmation
 

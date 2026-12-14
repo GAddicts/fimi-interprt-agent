@@ -36,6 +36,7 @@ naming:
   min_words: 5
   max_words: 15
   length_retries: 2  # per proposal; the last claims are kept even when still off length; claims that attribute get one more call after
+  resume_dir: null  # run folder of an earlier name-clusters or interpret run; each topic (each cluster, without placements) it finished with the same texts, settings, prompts, models and seed is copied, not named again
 
 support:
   states_cutoff: 0.5  # provisional; a text supports a narrative from this probability of `states` on its best passage

@@ -1,10 +1,12 @@
 """Name one scope: propose, compare with neighbourhoods, select, complete."""
 
 import time
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
+import structlog
 from attrs import define, field
 
 from fimi_interprt_agent.pipeline.models.decisions import asking
@@ -43,6 +45,8 @@ from fimi_interprt_agent.pipeline.steps.support.steps import (
     SupportConfig,
     Unit,
 )
+
+log = structlog.stdlib.get_logger()
 
 
 def name_scope(
@@ -347,10 +351,25 @@ class _Run:
             sorted(picked, key=lambda i: -len(support.get(i, frozenset()))),
             {i: self._cost(units) for i, units in lacking.items()},
         )
-        self._assign(
-            "stage_b",
-            [([by_id[i]], lacking[i]) for i in picked if i in chosen and lacking[i]],
+        groups = [
+            ([by_id[i]], lacking[i]) for i in picked if i in chosen and lacking[i]
+        ]
+        kinds = self.kind_map()
+        log.info(
+            "scope_picked",
+            scope=self.scope.id,
+            candidates=len(ids),
+            picked=dict(sorted(Counter(kinds[i] for i in picked).items())),
+            stage_b_decisions=sum(
+                sum(
+                    support_steps.passage_counts(
+                        units, self.texts, settings=self.support
+                    ).values()
+                )
+                for _, units in groups
+            ),
         )
+        self._assign("stage_b", groups)
         return picked
 
     def _cost(self, units: Sequence[Unit]) -> int:

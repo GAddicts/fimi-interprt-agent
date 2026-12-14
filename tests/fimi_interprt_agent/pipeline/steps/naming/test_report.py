@@ -1,19 +1,23 @@
-"""Naming report: prompts, phrases and placements load; results write their tables."""
+"""Naming report: prompts, phrases and placements load; results, checkpoints write."""
 
 import json
+from datetime import UTC, datetime
 
 import pyarrow.parquet as pq
 import pytest
+from attrs import evolve
 
 from nuikit.errors import ConfigError, DataError
 
 from fimi_interprt_agent import paths
 from fimi_interprt_agent.pipeline.steps.naming import report, steps
 from fimi_interprt_agent.pipeline.steps.naming.steps import (
+    KindAnswer,
     Proposal,
     Scope,
     ScopeCluster,
     ScopeResult,
+    StageDecisions,
     TraceRecord,
 )
 from fimi_interprt_agent.pipeline.steps.sampling.passages import Passage
@@ -193,6 +197,29 @@ def test_a_run_writes_its_tables_and_coverage_by_family_and_by_message(tmp_path)
     assert (written["decisions"], written["decisions_per_s"]) == (2, 1.0)
     trace = (tmp_path / "trace.jsonl").read_text("utf-8").splitlines()
     assert json.loads(trace[0])["message_ids"] == ["r1", "r2"]
+
+
+def test_a_checkpoint_reads_back_the_result_and_fingerprint_it_stored(tmp_path):
+    result = evolve(
+        _result(),
+        figures={
+            "a-r1-1": Figures(1, 0, 2, 0, 1, 1, datetime(2026, 10, 1, tzinfo=UTC), 0.5)
+        },
+        kinds={"a-r1-1": KindAnswer("framing", 0.75)},
+        decisions=StageDecisions(1, 2, 0, 0),
+        incomplete=frozenset({"a-r1-1"}),
+    )
+    clusters = [steps.cluster_figures("a", 4, result)]
+
+    report.write_checkpoint(
+        result, clusters, fingerprint={"scope": "t", "seed": 0}, run_dir=tmp_path
+    )
+    stored = report.read_fingerprints(tmp_path, ["t", "u"])
+    found = report.read_checkpoint(tmp_path, "t")
+
+    assert stored == {"t": {"scope": "t", "seed": 0}}
+    assert found.result == result
+    assert not list((tmp_path / "scopes").glob(".*"))
 
 
 def _judged_run(write_table, folder):

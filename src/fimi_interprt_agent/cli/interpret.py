@@ -252,6 +252,9 @@ def _name(
         sampling=cfg.sampling,
         naming=cfg.naming,
         support=cfg.support,
+        prompts=prompts,
+        writer_model=naming_steps.model_name(cfg.writer.model_dump(mode="json")),
+        decider_model=naming_steps.model_name(cfg.system_one.model_dump(mode="json")),
         seed=cfg.seed,
     )
     writer, decider = models
@@ -325,6 +328,13 @@ def _interpret(
         evidence, elapsed_s=time.perf_counter() - start_s
     )
     log.info("evidence_gathered", narratives=len(evidence))
+    narratives_path = run_dir / evidence_report.NARRATIVES_FILE
+    summary_report.write_narratives(
+        evidence, [], source=narratives_path, dest=narratives_path
+    )
+    evidence_report.write_evidence(
+        evidence, info, run_dir / evidence_report.EVIDENCE_FILE
+    )
     start_s = time.perf_counter()
     by_id = {e.narrative_id: e for e in evidence}
     results, trace = [], []
@@ -344,12 +354,8 @@ def _interpret(
         trace.extend(records)
     summary_elapsed_s = time.perf_counter() - start_s
     summary_figures = summary_steps.summarise(results, elapsed_s=summary_elapsed_s)
-    narratives_path = run_dir / evidence_report.NARRATIVES_FILE
     summary_report.write_narratives(
         evidence, results, source=narratives_path, dest=narratives_path
-    )
-    evidence_report.write_evidence(
-        evidence, info, run_dir / evidence_report.EVIDENCE_FILE
     )
     summary_report.append_trace(trace, run_dir / summary_report.TRACE_FILE)
     stages["evidence"] = summary_report.stage_figures(

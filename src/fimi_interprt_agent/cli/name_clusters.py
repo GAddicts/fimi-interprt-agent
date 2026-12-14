@@ -88,6 +88,9 @@ def main(dict_cfg: DictConfig) -> None:
         sampling=cfg.sampling,
         naming=cfg.naming,
         support=cfg.support,
+        prompts=prompts,
+        writer_model=steps.model_name(cfg.writer.model_dump(mode="json")),
+        decider_model=steps.model_name(cfg.decider.model_dump(mode="json")),
         seed=cfg.seed,
     )
     writer = WriterFactory.from_config(cfg.writer)

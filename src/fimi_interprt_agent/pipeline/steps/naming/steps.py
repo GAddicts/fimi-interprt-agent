@@ -1,11 +1,13 @@
 """Pure steps of naming: scopes, what the writer sees, its requests, and the summary."""
 
 import hashlib
+import json
 import math
 import re
 import statistics
 from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
+from pathlib import Path
 from typing import Any, Literal, Self
 
 import numpy as np
@@ -95,6 +97,12 @@ class NamingConfig(Schema):
         default=2,
         description="per proposal; the last claims are kept even when still off "
         "length; claims that attribute get one more call after",
+    )
+    resume_dir: Path | None = Field(
+        default=None,
+        description="run folder of an earlier name-clusters or interpret run; each "
+        "topic (each cluster, without placements) it finished with the same texts, "
+        "settings, prompts, models and seed is copied, not named again",
     )
 
     @model_validator(mode="after")
@@ -278,9 +286,7 @@ def estimate(
     most the bound, each compared with the passages outside the mean
     neighbourhood.
     """
-    per_cluster = (naming.candidates_per_cluster + naming.events_per_cluster) * (
-        naming.rounds
-    )
+    per_cluster = most_candidates(1, naming=naming)
 
     def count(units: Sequence[Unit]) -> int:
         return sum(passage_counts[u.representative_id] for u in units)
@@ -302,6 +308,23 @@ def estimate(
     )
 
 
+def most_candidates(clusters: int, *, naming: NamingConfig) -> int:
+    """Return the most candidates `clusters` clusters may propose over all rounds."""
+    per_round = naming.candidates_per_cluster + naming.events_per_cluster
+    return per_round * naming.rounds * clusters
+
+
+def total(estimates: Sequence[Estimate]) -> Estimate:
+    """Return the sum of several scopes' estimates."""
+    return Estimate(
+        stage_a=sum(e.stage_a for e in estimates),
+        stage_b=sum(e.stage_b for e in estimates),
+        unclustered=sum(e.unclustered for e in estimates),
+        stage_b_expected=sum(e.stage_b_expected for e in estimates),
+        unclustered_expected=sum(e.unclustered_expected for e in estimates),
+    )
+
+
 def check_estimate(found: Estimate, *, settings: SupportConfig) -> None:
     """Refuse a run whose stage A and expected later stages exceed `max_decisions`.
 
@@ -319,6 +342,141 @@ def check_estimate(found: Estimate, *, settings: SupportConfig) -> None:
             f"({settings.max_decisions}); raise support.max_decisions, lower "
             "support.scope_neighbours or read fewer texts or clusters"
         )
+
+
+# Support settings that change what a run may spend or what confirmation asks,
+# never what naming one scope finds.
+_NOT_NAMING = frozenset(
+    {
+        "max_decisions",
+        "expected_pick_share",
+        "confirm",
+        "confirm_concurrency",
+        "max_confirm_calls",
+        "confirm_statuses",
+        "confirm_kinds",
+        "min_confirmed_share",
+    }
+)
+
+
+def fingerprint(
+    scope: Scope,
+    *,
+    naming: NamingConfig,
+    support: SupportConfig,
+    prompts: Prompts,
+    writer_model: str,
+    decider_model: str,
+    seed: int,
+) -> dict[str, Any]:
+    """Return what a scope's result depends on, by key, as JSON values.
+
+    `writer_model` and `decider_model` are `model_name`s; `resume_dir` and the support
+    settings in `_NOT_NAMING` are left out, so changing them keeps a checkpoint.
+    """
+    texts = {
+        "clusters": [
+            [
+                c.cluster_id,
+                [_unit(u) for u in c.units],
+                list(c.reading),
+                None if c.neighbours is None else list(c.neighbours),
+            ]
+            for c in scope.clusters
+        ],
+        "unclustered": [_unit(u) for u in scope.unclustered],
+    }
+    return {
+        "scope": scope.id,
+        "clusters": [[c.cluster_id, c.members, len(c.units)] for c in scope.clusters],
+        "unclustered": len(scope.unclustered),
+        "texts": _digest(texts),
+        "naming": naming.model_dump(mode="json", exclude={"resume_dir"}),
+        "support": support.model_dump(mode="json", exclude=set(_NOT_NAMING)),
+        "prompts": {
+            "propose": prompts.propose.version,
+            "attribution": _digest([p.line for p in prompts.attribution]),
+        },
+        "models": {"writer": writer_model, "decider": decider_model},
+        "seed": seed,
+    }
+
+
+def _unit(unit: Unit) -> list[Any]:
+    return [unit.representative_id, list(unit.members), unit.cluster_id]
+
+
+def _digest(value: object) -> str:
+    text = json.dumps(value, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def model_name(config: Mapping[str, Any]) -> str:
+    """Return a model config's kind and model, with those of the deciders it nests.
+
+    `config` is a writer or decider config as `model_dump` gives it; the
+    address, keys and limits are left out, so a moved server keeps a checkpoint.
+    """
+    parts = [str(config.get("kind"))]
+    if "model" in config:
+        parts.append(str(config["model"]))
+    parts += [
+        f"({model_name(value)})"
+        for value in config.values()
+        if isinstance(value, Mapping) and "kind" in value
+    ]
+    return " ".join(parts)
+
+
+def stale_keys(current: Mapping[str, Any], stored: Mapping[str, Any]) -> list[str]:
+    """Return the keys of two fingerprints whose values differ, sorted."""
+    return sorted(k for k in {*current, *stored} if current.get(k) != stored.get(k))
+
+
+@frozen
+class Resume:
+    """Which scopes an earlier run finished alike, and the keys of those it did not.
+
+    `stale` maps each scope whose checkpoint differs to the keys that differ.
+    """
+
+    resumed: frozenset[str] = frozenset()
+    stale: Mapping[str, tuple[str, ...]] = field(factory=dict)
+
+
+def plan_resume(
+    current: Mapping[str, Mapping[str, Any]],
+    stored: Mapping[str, Mapping[str, Any]],
+) -> Resume:
+    """Return the scopes to copy: those whose stored fingerprint equals the current.
+
+    Both map a scope id to its fingerprint; a scope missing from `stored` has no
+    complete checkpoint and is named again.
+    """
+    resumed, stale = set(), {}
+    for scope_id, found in current.items():
+        if scope_id not in stored:
+            continue
+        keys = stale_keys(found, stored[scope_id])
+        if keys:
+            stale[scope_id] = tuple(keys)
+        else:
+            resumed.add(scope_id)
+    return Resume(frozenset(resumed), stale)
+
+
+def checkpoint_name(scope_id: str) -> str:
+    """Return the folder name of a scope's checkpoint.
+
+    An id that is not a plain file name gets its unsafe characters replaced and
+    a hash of the id appended, so two ids never share a folder.
+    """
+    # A leading dot would hide the folder and marks the temporary ones.
+    safe = re.sub(r"[^A-Za-z0-9._-]|^\.", "_", scope_id)
+    if safe == scope_id:
+        return scope_id
+    return f"{safe}-{hashlib.sha256(scope_id.encode('utf-8')).hexdigest()[:8]}"
 
 
 def version_of(content: bytes) -> str:

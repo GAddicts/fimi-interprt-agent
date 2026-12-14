@@ -1,4 +1,4 @@
-"""The naming stage every command shares: scopes, estimate, name, write, confirm."""
+"""The naming stage every command shares: scopes, estimate, name, resume, confirm."""
 
 import time
 from collections.abc import Mapping, Sequence
@@ -47,7 +47,9 @@ class Prepared:
     """The scopes to name, each cluster's generator and the decisions estimate.
 
     `generators` are the ones that drew the scopes; naming goes on drawing from
-    them. `estimates` holds each scope's, in the order of `scopes`.
+    them. `estimates` and `fingerprints` hold each scope's, in the order of
+    `scopes`. `resumed` holds the scopes whose checkpoint in `naming.resume_dir`
+    is copied; `estimate` counts only the others.
     """
 
     cluster_ids: tuple[str, ...]
@@ -55,6 +57,8 @@ class Prepared:
     generators: Mapping[str, np.random.Generator]
     estimate: Estimate
     estimates: tuple[Estimate, ...] = ()
+    fingerprints: tuple[Mapping[str, Any], ...] = ()
+    resumed: frozenset[str] = frozenset()
 
 
 @frozen
@@ -75,17 +79,24 @@ def prepare(
     sampling: SamplingConfig,
     naming: NamingConfig,
     support: SupportConfig,
+    prompts: Prompts,
+    writer_model: str,
+    decider_model: str,
     seed: int,
 ) -> Prepared:
     """Return the scopes of `cluster_ids` with their neighbours and the estimate.
 
     With placements a topic's placed clusters form one scope, with its on-topic
-    messages in no cluster; without, each cluster is its own scope.
+    messages in no cluster; without, each cluster is its own scope. With
+    `naming.resume_dir`, a scope whose checkpoint there has the fingerprint it
+    has now is resumed, and the estimate leaves it out; `writer_model` and
+    `decider_model` are the `steps.model_name`s the fingerprints hold.
 
     Raises:
-        DataError: No cluster has a member to read.
-        ConfigError: The estimate of System 1 decisions is above
-            `support.max_decisions`.
+        DataError: No cluster has a member to read, or `naming.resume_dir` is
+            not a folder.
+        ConfigError: The estimate of System 1 decisions for the scopes to name
+            is above `support.max_decisions`.
     """
     generators = {cid: sets.cluster_rng(seed, cid) for cid in cluster_ids}
     by_scope: dict[str, list[ScopeCluster]] = {}
@@ -125,25 +136,52 @@ def prepare(
             "no cluster named has a member to read; check placements_dir or raise "
             "limit_clusters"
         )
+    fingerprints = [
+        steps.fingerprint(
+            scope,
+            naming=naming,
+            support=support,
+            prompts=prompts,
+            writer_model=writer_model,
+            decider_model=decider_model,
+            seed=seed,
+        )
+        for scope in scopes
+    ]
+    resume = steps.Resume()
+    if naming.resume_dir is not None:
+        stored = report.read_fingerprints(naming.resume_dir, [s.id for s in scopes])
+        resume = steps.plan_resume(
+            {s.id: f for s, f in zip(scopes, fingerprints, strict=True)}, stored
+        )
+        for scope_id, keys in resume.stale.items():
+            log.info("scope_checkpoint_stale", scope=scope_id, keys=list(keys))
     counts = support_steps.passage_counts(
-        [u for scope in scopes for u in (*scope.units, *scope.unclustered)],
+        [
+            u
+            for scope in scopes
+            if scope.id not in resume.resumed
+            for u in (*scope.units, *scope.unclustered)
+        ],
         texts,
         settings=support,
     )
     estimates = [
-        steps.estimate(scope, counts, naming=naming, support=support)
+        Estimate(0, 0, 0)
+        if scope.id in resume.resumed
+        else steps.estimate(scope, counts, naming=naming, support=support)
         for scope in scopes
     ]
-    estimate = Estimate(
-        stage_a=sum(e.stage_a for e in estimates),
-        stage_b=sum(e.stage_b for e in estimates),
-        unclustered=sum(e.unclustered for e in estimates),
-        stage_b_expected=sum(e.stage_b_expected for e in estimates),
-        unclustered_expected=sum(e.unclustered_expected for e in estimates),
-    )
+    estimate = steps.total(estimates)
     steps.check_estimate(estimate, settings=support)
     return Prepared(
-        tuple(cluster_ids), tuple(scopes), generators, estimate, tuple(estimates)
+        tuple(cluster_ids),
+        tuple(scopes),
+        generators,
+        estimate,
+        tuple(estimates),
+        tuple(fingerprints),
+        resume.resumed,
     )
 
 
@@ -165,18 +203,23 @@ def name(
 ) -> Named:
     """Name every scope and write the tables into `run_dir`.
 
-    Each scope may spend what is left of `support.max_decisions` after the
-    scopes before it, less stage A and the expected figures of those after it.
+    Each scope named is written to its checkpoint in `run_dir` as soon as it is
+    done; a resumed one is read from `naming.resume_dir` and copied there. The
+    tables are then written from all the scopes' results, in scope order. Each
+    scope named may spend what is left of `support.max_decisions` after the
+    scopes named before it, less stage A and the expected figures of those to
+    name after it.
 
     Raises:
         DecisionsFailedError: More than `max_failed_share` of a stage's decisions
-            failed; nothing is written.
+            failed; the scopes finished before stay in their checkpoints.
     """
     start_s = time.perf_counter()
     estimate = prepared.estimate
     log.info(
         "naming_started",
         scopes=len(prepared.scopes),
+        resumed=len(prepared.resumed),
         stage_a_at_most=estimate.stage_a,
         stage_b_expected=estimate.stage_b_expected,
         stage_b_at_most=estimate.stage_b,
@@ -184,13 +227,27 @@ def name(
         unclustered_at_most=estimate.unclustered,
     )
     results: list[ScopeResult] = []
+    spent = 0
     for position, scope in enumerate(prepared.scopes):
+        if naming.resume_dir is not None and scope.id in prepared.resumed:
+            stored = report.read_checkpoint(naming.resume_dir, scope.id)
+            report.copy_checkpoint(naming.resume_dir, scope.id, run_dir=run_dir)
+            log.info("scope_resumed", scope=scope.id, from_dir=str(naming.resume_dir))
+            results.append(stored.result)
+            continue
         later = prepared.estimates[position + 1 :]
-        spent = sum(
-            r.decisions.stage_a + r.decisions.stage_b + r.decisions.unclustered
-            for r in results
-        )
         limit = support.max_decisions - spent - sum(e.expected for e in later)
+        log.info(
+            "scope_started",
+            scope=scope.id,
+            clusters=len(scope.clusters),
+            families=len(scope.units),
+            unclustered=len(scope.unclustered),
+            candidates_at_most=steps.most_candidates(
+                len(scope.clusters), naming=naming
+            ),
+            decisions_expected=prepared.estimates[position].expected,
+        )
         result = loop.name_scope(
             scope,
             texts,
@@ -206,6 +263,15 @@ def name(
             max_failed_share=max_failed_share,
             max_decisions=max(limit, 0),
         )
+        report.write_checkpoint(
+            result,
+            [
+                steps.cluster_figures(c.cluster_id, c.members, result)
+                for c in scope.clusters
+            ],
+            fingerprint=prepared.fingerprints[position],
+            run_dir=run_dir,
+        )
         log.info(
             "scope_named",
             scope=scope.id,
@@ -215,6 +281,11 @@ def name(
             candidates=len(result.candidates),
             incomplete=len(result.incomplete),
             decisions=asdict(result.decisions),
+        )
+        spent += (
+            result.decisions.stage_a
+            + result.decisions.stage_b
+            + result.decisions.unclustered
         )
         results.append(result)
     scoped = {c.cluster_id: r for r in results for c in r.scope.clusters}
