@@ -59,6 +59,7 @@ def name_scope(
     concurrency: int,
     rngs: Mapping[str, np.random.Generator],
     max_failed_share: float = 1.0,
+    max_decisions: int | None = None,
 ) -> ScopeResult:
     """Return the candidates of a scope, their verdicts, judgements and figures.
 
@@ -71,6 +72,10 @@ def name_scope(
     picked ones selectable. Last, the scope's texts in no cluster are compared
     with the selected candidates. `rngs` holds each cluster's own generator;
     `info` maps message ids to their metadata.
+
+    `max_decisions` bounds the scope's comparisons: stage B and the texts in no
+    cluster run within what stage A leaves of it, the picked candidates with the
+    most stage A support first, and the rest stay incomplete; None: no bound.
 
     Raises:
         DecisionsFailedError: More than `max_failed_share` of a stage's
@@ -85,6 +90,7 @@ def name_scope(
         naming=naming,
         support=support,
         concurrency=concurrency,
+        max_decisions=max_decisions,
     )
     for round_number in range(1, naming.rounds + 1):
         supported = run.supported()
@@ -136,6 +142,7 @@ class _Run:
     naming: NamingConfig
     support: SupportConfig
     concurrency: int
+    max_decisions: int | None = None
     candidates: list[Candidate] = field(factory=list)
     assignments: list[Assignment] = field(factory=list)
     proposals: list[Proposal] = field(factory=list)
@@ -147,6 +154,7 @@ class _Run:
     )
     kinds: dict[str, KindAnswer] = field(factory=dict)
     kind_answers: list[asking.Answer] = field(factory=list)
+    incomplete: set[str] = field(factory=set)
 
     def supported(self) -> frozenset[str]:
         """Return the texts a candidate of an explaining kind is supported by."""
@@ -313,11 +321,15 @@ class _Run:
         )
 
     def complete_picked(self) -> list[str]:
-        """Return the cover's picks, each compared with the texts it lacks (stage B)."""
+        """Return the cover's picks, each compared with the texts it lacks (stage B).
+
+        Within the budget, largest stage A support first; see `name_scope`.
+        """
         ids = [c.id for c in self.candidates]
+        support = support_steps.supporting(self.assignments)
         picked = support_steps.select_by_kind(
             ids,
-            support_steps.supporting(self.assignments),
+            support,
             kinds=self.kind_map(),
             families=len(self.scope.units),
             settings=self.support,
@@ -327,17 +339,48 @@ class _Run:
             if a.narrative_id in asked:
                 asked[a.narrative_id].add(a.representative_id)
         by_id = {c.id: c for c in self.candidates}
-        groups = [
-            ([by_id[i]], missing)
+        lacking = {
+            i: [u for u in self.scope.units if u.representative_id not in asked[i]]
             for i in picked
-            if (
-                missing := [
-                    u for u in self.scope.units if u.representative_id not in asked[i]
-                ]
-            )
-        ]
-        self._assign("stage_b", groups)
+        }
+        chosen = self._within_budget(
+            sorted(picked, key=lambda i: -len(support.get(i, frozenset()))),
+            {i: self._cost(units) for i, units in lacking.items()},
+        )
+        self._assign(
+            "stage_b",
+            [([by_id[i]], lacking[i]) for i in picked if i in chosen and lacking[i]],
+        )
         return picked
+
+    def _cost(self, units: Sequence[Unit]) -> int:
+        if self.max_decisions is None:
+            return 0
+        counts = support_steps.passage_counts(units, self.texts, settings=self.support)
+        return sum(counts.values())
+
+    def _within_budget(
+        self, ordered: Sequence[str], costs: Mapping[str, int]
+    ) -> set[str]:
+        """Return the candidates of `ordered` that fit what is left, in order.
+
+        The first that does not fit ends the run of those taken, but costless
+        ones are still taken; the others are marked incomplete.
+        """
+        if self.max_decisions is None:
+            return set(ordered)
+        spent = sum(self._decisions(s) for s in ("stage_a", "stage_b", "unclustered"))
+        left = self.max_decisions - spent
+        taken: set[str] = set()
+        full = False
+        for i in ordered:
+            if costs[i] == 0 or (not full and costs[i] <= left):
+                taken.add(i)
+                left -= costs[i]
+            else:
+                full = True
+                self.incomplete.add(i)
+        return taken
 
     def judge(self, picked: Sequence[str]) -> dict[str, Judgement]:
         return support_steps.judge_by_kind(
@@ -350,10 +393,25 @@ class _Run:
         )
 
     def read_unclustered(self, judgements: Mapping[str, Judgement]) -> None:
-        """Compare the scope's texts in no cluster with its selected candidates."""
+        """Compare the scope's texts in no cluster with its selected candidates.
+
+        Within the budget, largest support first; see `name_scope`.
+        """
         selected = [c for c in self.candidates if judgements[c.id].status == "selected"]
-        if selected and self.scope.unclustered:
-            self._assign("unclustered", [(selected, self.scope.unclustered)])
+        if not (selected and self.scope.unclustered):
+            return
+        support = support_steps.supporting(self.assignments)
+        cost = self._cost(self.scope.unclustered)
+        chosen = self._within_budget(
+            sorted(
+                (c.id for c in selected),
+                key=lambda i: -len(support.get(i, frozenset())),
+            ),
+            dict.fromkeys((c.id for c in selected), cost),
+        )
+        kept = [c for c in selected if c.id in chosen]
+        if kept:
+            self._assign("unclustered", [(kept, self.scope.unclustered)])
 
     def _assign(
         self,
@@ -423,6 +481,7 @@ class _Run:
                 stage_b=self._decisions("stage_b"),
                 unclustered=self._decisions("unclustered"),
             ),
+            incomplete=frozenset(self.incomplete),
         )
 
 

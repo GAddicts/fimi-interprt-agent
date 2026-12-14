@@ -1,4 +1,4 @@
-"""Read narratives and messages tables; write assignments and a match's summary."""
+"""Read narratives, messages and assignments tables; write assignments and summaries."""
 
 import json
 from collections.abc import Mapping, Sequence
@@ -6,14 +6,17 @@ from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-from attrs import asdict
+from attrs import asdict, frozen
 
 from nuikit.errors import DataError
 
 from fimi_interprt_agent.pipeline.inputs.manifests import loading
+from fimi_interprt_agent.pipeline.steps.sampling.passages import Passage
 from fimi_interprt_agent.pipeline.steps.support.steps import (
     Assignment,
     Candidate,
+    Confirmation,
+    MatchConfirm,
     MatchSummary,
 )
 
@@ -33,6 +36,22 @@ _ASSIGNMENTS_SCHEMA = pa.schema(
         ("in_cluster", pa.bool_()),
     ]
 )
+
+_CONFIRM_COLUMNS = pa.schema(
+    [
+        ("system_two_verdict", pa.string()),
+        ("confirmed", pa.bool_()),
+        ("confirm_status", pa.string()),
+    ]
+)
+_STORED_COLUMNS = [
+    "narrative_id",
+    "message_id",
+    "representative_id",
+    "verdict",
+    "passage_start",
+    "passage_end",
+]
 
 
 def read_narratives(
@@ -147,7 +166,83 @@ def write_assignments(
     pq.write_table(pa.Table.from_pylist(rows, schema=_ASSIGNMENTS_SCHEMA), path)
 
 
-def write_summary(summary: MatchSummary, run_dir: Path) -> None:
-    """Write a match's summary as summary.json in `run_dir`."""
-    text = json.dumps(asdict(summary), ensure_ascii=False, indent=2)
+def write_summary(
+    summary: MatchSummary,
+    run_dir: Path,
+    *,
+    confirm: MatchConfirm | None = None,
+) -> None:
+    """Write a match's summary as summary.json in `run_dir`.
+
+    `confirm` holds the figures of System 2's confirmation, under `confirm`;
+    None: it did not run.
+    """
+    figures = asdict(summary)
+    if confirm is not None:
+        figures["confirm"] = asdict(confirm)
+    text = json.dumps(figures, ensure_ascii=False, indent=2)
     (run_dir / _SUMMARY_FILE).write_text(text + "\n", encoding="utf-8")
+
+
+@frozen
+class Stated:
+    """The (narrative, representative) pairs of an assignments table that state.
+
+    `passages` maps each pair to the passage its verdict stands on, in table
+    order; `members` maps each representative to its family's messages.
+    """
+
+    passages: Mapping[tuple[str, str], Passage]
+    members: Mapping[str, tuple[str, ...]]
+
+
+def read_stated(path: Path) -> Stated:
+    """Return the pairs of an assignments table whose verdict is `states`.
+
+    Raises:
+        DataError: The table is missing or lacks a column.
+    """
+    _require_file(path, "narratives_dir")
+    loading.require_columns(path, _STORED_COLUMNS)
+    passages: dict[tuple[str, str], Passage] = {}
+    members: dict[str, list[str]] = {}
+    for row in pq.read_table(path, columns=_STORED_COLUMNS).to_pylist():
+        rep, message = str(row["representative_id"]), str(row["message_id"])
+        family = members.setdefault(rep, [])
+        if message not in family:
+            family.append(message)
+        if row["verdict"] == "states":
+            key = (str(row["narrative_id"]), rep)
+            passages.setdefault(
+                key, Passage(int(row["passage_start"]), int(row["passage_end"]))
+            )
+    return Stated(passages, {rep: tuple(ms) for rep, ms in members.items()})
+
+
+def add_confirmation(path: Path, confirmations: Sequence[Confirmation]) -> None:
+    """Add System 2's verdict, whether it confirms, and its call's status.
+
+    Every member row of a pair asked about gets its family's; other rows get
+    nulls. Columns of the same names are replaced.
+    """
+    table = pq.read_table(path)
+    table = table.drop_columns(
+        [n for n in _CONFIRM_COLUMNS.names if n in table.column_names]
+    )
+    by_pair = {(c.narrative_id, c.representative_id): c for c in confirmations}
+    found = [
+        by_pair.get((str(n), str(r)))
+        for n, r in zip(
+            table.column("narrative_id").to_pylist(),
+            table.column("representative_id").to_pylist(),
+            strict=True,
+        )
+    ]
+    values = {
+        "system_two_verdict": [None if c is None else c.verdict for c in found],
+        "confirmed": [None if c is None else c.confirmed for c in found],
+        "confirm_status": [None if c is None else c.status for c in found],
+    }
+    for field in _CONFIRM_COLUMNS:
+        table = table.append_column(field, pa.array(values[field.name], field.type))
+    pq.write_table(table, path)

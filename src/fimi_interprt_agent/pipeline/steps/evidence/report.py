@@ -29,6 +29,8 @@ _ASSIGNMENT_COLUMNS = [
     "passage_start",
     "passage_end",
 ]
+# Written when System 2 confirmed the support; absent from older runs.
+_CONFIRM_COLUMNS = ["confirm_status", "confirmed"]
 _EVIDENCE_SCHEMA = pa.schema(
     [
         ("narrative_id", pa.string()),
@@ -62,16 +64,28 @@ def read_supporters(
 ) -> dict[str, list[Supporter]]:
     """Return, per narrative id, the families of a naming run that state it.
 
+    For a narrative whose support System 2 was asked about, only the families
+    it confirmed count.
+
     Raises:
         DataError: The table is missing or lacks a column, or a passage lies
             outside its text: the run read another manifest.
     """
     path = _required(folder, _ASSIGNMENTS_FILE)
     loading.require_columns(path, _ASSIGNMENT_COLUMNS)
-    table = pq.read_table(path, columns=_ASSIGNMENT_COLUMNS)
+    confirming = _CONFIRM_COLUMNS[0] in pq.read_schema(path).names
+    columns = _ASSIGNMENT_COLUMNS + (_CONFIRM_COLUMNS if confirming else [])
+    rows = pq.read_table(path, columns=columns).to_pylist()
+    asked = {
+        str(r["narrative_id"])
+        for r in rows
+        if confirming and r["confirm_status"] is not None
+    }
     families: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    for row in table.to_pylist():
-        if row["verdict"] == "states":
+    for row in rows:
+        if row["verdict"] == "states" and (
+            str(row["narrative_id"]) not in asked or row["confirmed"]
+        ):
             key = (str(row["narrative_id"]), str(row["representative_id"]))
             families.setdefault(key, []).append(row)
     found: dict[str, list[Supporter]] = {}

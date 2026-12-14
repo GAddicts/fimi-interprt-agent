@@ -36,7 +36,7 @@ flowchart TD
         nsteps["pipeline/steps/naming/steps.py<br/>scopes, shown texts, requests, summary"]:::pure
         nloop["pipeline/steps/naming/loop.py<br/>proposes per cluster, assigns, selects for one scope"]:::side
         nreport["pipeline/steps/naming/report.py<br/>reads prompt, phrases and placements; writes the tables"]:::side
-        nstage["pipeline/steps/naming/stage.py<br/>the naming stage the commands share: scopes, estimate, names, writes"]:::side
+        nstage["pipeline/steps/naming/stage.py<br/>the naming stage the commands share: scopes, estimate, names, writes, confirms"]:::side
         passages["pipeline/steps/sampling/passages.py<br/>splits a text into passages"]:::pure
         ssteps["pipeline/steps/support/steps.py<br/>verdicts, greedy cover, statuses, figures"]:::pure
         sloop["pipeline/steps/support/loop.py<br/>asks System 1 about every passage and candidate"]:::side
@@ -48,7 +48,7 @@ flowchart TD
         pstage["pipeline/steps/placement/stage.py<br/>the placement stage the commands share: samples, places, writes"]:::side
         esteps["pipeline/steps/evidence/steps.py<br/>sentences, texts and quotes picked, status"]:::pure
         eloop["pipeline/steps/evidence/loop.py<br/>System 1 picks a sentence per group of a text, then reads it alone"]:::side
-        ereport["pipeline/steps/evidence/report.py<br/>reads narratives and support, writes evidence"]:::side
+        ereport["pipeline/steps/evidence/report.py<br/>reads narratives and support, confirmed only when asked, writes evidence"]:::side
         msteps["pipeline/steps/summary/steps.py<br/>request, checks of a summary"]:::pure
         mloop["pipeline/steps/summary/loop.py<br/>asks the writer, again while a check fails"]:::side
         mreport["pipeline/steps/summary/report.py<br/>reads the prompt, writes narratives, trace, figures"]:::side
@@ -81,6 +81,8 @@ flowchart TD
         cli --> nreport --> nsteps
         cli --> nstage --> nloop
         nstage --> nreport
+        nstage --> sloop
+        nstage --> sreport2
         nreport --> sreport2 --> ssteps
         cli --> sloop
         cli --> sreport2
@@ -128,7 +130,7 @@ passages at blank lines, then at sentence ends, keeping their offsets. `support`
 turns the answers about a text's passages into its verdict (its passage most likely to state the narrative), refuses a
 run whose estimate of decisions is too large, runs the greedy cover among the candidates of each kind apart and gives every candidate its status and figures;
 `loop.py` asks System 1 about every passage of every family representative, several candidates per call, and
-`report.py` reads the tables `match-narratives` takes and writes the assignments. `naming` proposes and owns the loop:
+`report.py` reads the tables `match-narratives` takes and writes the assignments. `loop.confirm` has System 2 read again each pair System 1 says states, on its stored passage, and `steps.py` turns its answers into confirmed support and the `unconfirmed` rule; `naming/stage.py`'s `confirm` runs that on a naming run's tables, fresh or stored. `naming` proposes and owns the loop:
 `steps.py` forms the scopes (a placed topic's clusters, or each cluster alone), chooses the texts a proposal shows and
 builds the writer's requests and the run's figures, and `loop.py`, for one scope, asks the writer for candidates per
 cluster and round, asking again when a sentence is off length or attributes the claim and recording each call by
@@ -147,7 +149,7 @@ sentences with their offsets, builds the question which sentence states a claim,
 distinct sources first) and its quotes (the best sentence of each text from a cutoff, distinct sources first) and
 gives it its status; `loop.py` has System 1 pick the likeliest sentence of each text (`method=pick`) or take every
 sentence (`method=every`), then asks about each candidate read alone, one call for every narrative that may quote it;
-and `report.py` reads a naming run's narratives and assignments and writes the quotes. `summary` sits above `naming`,
+and `report.py` reads a naming run's narratives and assignments, keeping only the families System 2 confirmed of a narrative it was asked about, and writes the quotes. `summary` sits above `naming`,
 whose word count, phrase list and prompt versions it reuses: `steps.py` builds the writer's request from the
 narrative and its quotes alone and checks a summary's length, attribution, numbers and words that talk about sources; `loop.py` asks again with the reasons; `report.py`
 adds the evidence and summary columns to the narratives. `stage.py` in `placement` and in `naming` runs
@@ -162,6 +164,33 @@ entry point sets up before it runs. `[tool.uv.sources]` pins its release tag; `c
 template moves to a new release, and fixes go to [nuinashco/nuikit](https://github.com/nuinashco/nuikit). Install
 with uv: pip does not read `[tool.uv.sources]` and would look for nuikit and conventions-hooks on PyPI, where they
 are not published.
+
+## Decisions guard
+
+`naming/stage.py` refuses a run before any call when stage A (every candidate a cluster may propose against its
+neighbourhood) plus the expected stage B and texts in no cluster exceed `support.max_decisions`; the expected figures
+take `support.expected_pick_share` of the candidates as picked, and the message also gives the upper bounds. Each scope
+then gets what is left of `support.max_decisions` after the scopes before it, less stage A and the expected figures of
+the scopes after it; within it `naming/loop.py` completes the picks, most stage A support first, while they fit, and
+then compares the selected ones with the texts in no cluster the same way. A pick left out keeps its stage A support,
+`narratives.parquet` marks it `complete=false`, and `summary.json` counts the selected ones as `incomplete`.
+
+## Confirmation
+
+With `support.confirm=true`, `naming/stage.py`'s `confirm` reads a naming run's tables, fresh or copied by
+`narratives_dir`, and has System 2 answer the `states` question once per supporting family of each narrative whose
+status is in `support.confirm_statuses` and kind in `support.confirm_kinds`, on the passage System 1's verdict stands on,
+`support.confirm_concurrency` calls at once; the `anthropic` decider retries rate limits and transient errors with
+growing pauses (`max_retries`). More pairs than `support.max_confirm_calls` stop the run before any System 2 call, the
+earlier tables already written. A refused or failed call leaves its pair unknown and is counted. A selected narrative
+with fewer than `support.min_support_texts` confirmed families, or a confirmed share (of the families System 2
+answered about) below `support.min_confirmed_share`, goes to `review` as `unconfirmed`. The tables gain:
+`assignments.parquet` `system_two_verdict`, `confirmed` and `confirm_status`; `narratives.parquet`
+`families_confirmed`, `messages_confirmed` and `confirmed_share`; `clusters.parquet` `families_covered_confirmed` and
+`covered_share_confirmed` (only confirmed support of selected narratives counts); `summary.json` a `confirm` part with
+the pairs, the confirmed share overall and per kind, the narratives moved to review, the coverage on confirmed support,
+tokens and wall time. Evidence then quotes only confirmed texts of a narrative that was asked about.
+`match-narratives` with `support.confirm=true` asks System 2 about every pair System 1 says states.
 
 ## Import layers
 

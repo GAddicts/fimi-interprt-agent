@@ -16,7 +16,7 @@ from fimi_interprt_agent.pipeline.steps.sampling.passages import Passage
 
 type Verdict = Literal["states", "disputes", "unrelated"]
 type NarrativeStatus = Literal["selected", "review", "redundant", "unsupported"]
-type Reason = Literal["low_support", "too_broad", "low_gain"]
+type Reason = Literal["low_support", "too_broad", "low_gain", "unconfirmed"]
 type Kind = Literal["framing", "statement", "event", "unknown"]
 
 KINDS: tuple[Kind, ...] = ("framing", "statement", "event", "unknown")
@@ -24,6 +24,12 @@ KINDS: tuple[Kind, ...] = ("framing", "statement", "event", "unknown")
 KNOWN_KINDS: tuple[Kind, ...] = KINDS[:-1]
 # Kinds that explain a text rather than report it; they decide later proposal rounds.
 EXPLAINING: frozenset[Kind] = frozenset({"framing", "statement"})
+
+_VERDICTS: Mapping[str, Verdict] = {
+    "states": "states",
+    "disputes": "disputes",
+    "unrelated": "unrelated",
+}
 
 STATUSES: tuple[NarrativeStatus, ...] = (
     "selected",
@@ -57,6 +63,19 @@ class AssignConfig(Schema):
         default=500_000,
         description="a run whose estimate of System 1 decisions is larger is "
         "refused before any call",
+    )
+    confirm: bool = Field(
+        default=False,
+        description="true: System 2 reads again each text System 1 says states a "
+        "narrative, on the same passage, one text per duplicate family",
+    )
+    confirm_concurrency: PositiveInt = Field(
+        default=8, description="System 2 calls at once"
+    )
+    max_confirm_calls: PositiveInt = Field(
+        default=20_000,
+        description="more pairs to confirm: the run stops before any System 2 "
+        "call, the earlier tables written",
     )
 
 
@@ -108,6 +127,29 @@ class SupportConfig(AssignConfig):
         "of its own cluster and of this many clusters of its topic with the most "
         "similar centroids, and with the rest of the topic once the cover picks it; "
         "null: every candidate with the whole topic at once",
+    )
+    expected_pick_share: float = Field(
+        default=0.25,
+        ge=0,
+        le=1,
+        description="provisional; the decisions guard expects the cover to pick "
+        "this share of the candidates; two measured runs selected 22% and 29%",
+    )
+    confirm_statuses: list[NarrativeStatus] = Field(
+        default=["selected"],
+        description="used only with confirm",
+    )
+    confirm_kinds: list[Kind] = Field(
+        default=list(KINDS),
+        description="used only with confirm",
+    )
+    min_confirmed_share: float = Field(
+        default=0.5,
+        ge=0,
+        le=1,
+        description="provisional; a selected narrative System 2 read goes to "
+        "review as unconfirmed when it confirms fewer than min_support_texts "
+        "families, or a share of the families it answered about below this",
     )
 
 
@@ -556,4 +598,210 @@ def summarise_match(
         },
         elapsed_s=elapsed_s,
         decisions_per_s=decisions / elapsed_s if elapsed_s > 0 else None,
+    )
+
+
+@frozen
+class Pair:
+    """A text System 1 says states a narrative, and the passage it said it on.
+
+    The passage's offsets are in the representative's text.
+    """
+
+    narrative_id: str
+    sentence: str
+    representative_id: str
+    passage: Passage
+
+
+@frozen
+class Confirmation:
+    """System 2's verdict on a pair; `verdict` None when its call got no answer."""
+
+    narrative_id: str
+    representative_id: str
+    status: Status
+    verdict: Verdict | None
+    input_tokens: int
+    output_tokens: int
+
+    @property
+    def confirmed(self) -> bool | None:
+        """Tell whether System 2 also says `states`; None without its verdict."""
+        return None if self.verdict is None else self.verdict == "states"
+
+
+def check_confirm_calls(pairs: int, *, settings: AssignConfig) -> None:
+    """Refuse to confirm more pairs than `max_confirm_calls`, one call each.
+
+    Raises:
+        ConfigError: There are more pairs than the limit.
+    """
+    if pairs > settings.max_confirm_calls:
+        raise ConfigError(
+            f"{pairs} pairs of a narrative and a text that states it are to be "
+            f"confirmed, above support.max_confirm_calls "
+            f"({settings.max_confirm_calls}); the earlier tables are written; raise "
+            "support.max_confirm_calls or narrow support.confirm_statuses or "
+            "support.confirm_kinds"
+        )
+
+
+def confirmation_of(pair: Pair, answer: Answer) -> Confirmation:
+    """Return System 2's verdict on a pair: its own answer to the question."""
+    decision = answer.decision
+    verdict = None if decision is None else _VERDICTS.get(decision.answer)
+    return Confirmation(
+        narrative_id=pair.narrative_id,
+        representative_id=pair.representative_id,
+        status=answer.status,
+        verdict=verdict,
+        input_tokens=0 if decision is None else decision.input_tokens,
+        output_tokens=0 if decision is None else decision.output_tokens,
+    )
+
+
+@frozen
+class Confirmed:
+    """A narrative's support that System 2 confirmed.
+
+    `families` and `messages` count the confirmed families and their members;
+    `share` is of the families System 2 answered about, None when it answered
+    about none.
+    """
+
+    families: int
+    messages: int
+    share: float | None
+
+
+def confirmed_figures(
+    confirmations: Sequence[Confirmation], members: Mapping[str, Sequence[str]]
+) -> dict[str, Confirmed]:
+    """Return, per narrative asked about, its confirmed support.
+
+    `members` maps each representative to its family's members.
+    """
+    by_narrative: dict[str, list[Confirmation]] = {}
+    for c in confirmations:
+        by_narrative.setdefault(c.narrative_id, []).append(c)
+    found = {}
+    for narrative_id, found_for in by_narrative.items():
+        confirmed = [c for c in found_for if c.confirmed]
+        answered = sum(c.confirmed is not None for c in found_for)
+        found[narrative_id] = Confirmed(
+            families=len(confirmed),
+            messages=sum(len(members[c.representative_id]) for c in confirmed),
+            share=len(confirmed) / answered if answered else None,
+        )
+    return found
+
+
+def is_unconfirmed(confirmed: Confirmed, *, settings: SupportConfig) -> bool:
+    """Tell whether a selected narrative's confirmed support is too small to stand.
+
+    It is when fewer than `min_support_texts` families are confirmed, or the
+    confirmed share is below `min_confirmed_share`; such a narrative goes to
+    `review` as `unconfirmed`.
+    """
+    low_share = confirmed.share is not None and (
+        confirmed.share < settings.min_confirmed_share
+    )
+    return confirmed.families < settings.min_support_texts or low_share
+
+
+@frozen
+class ConfirmSummary:
+    """What System 2 confirmed and cost, one call per pair.
+
+    `confirmed_share` is of the pairs it answered about, None without any;
+    `confirmed_share_by_kind` the same for the narratives of each kind asked
+    about, empty when kinds are unknown. `refused` and `failed` pairs count as
+    neither confirmed nor not.
+    """
+
+    pairs: int
+    confirmed: int
+    not_confirmed: int
+    refused: int
+    failed: int
+    input_tokens: int
+    output_tokens: int
+    confirmed_share: float | None
+    confirmed_share_by_kind: Mapping[str, float | None]
+    elapsed_s: float
+
+
+def summarise_confirm(
+    confirmations: Sequence[Confirmation],
+    *,
+    kinds: Mapping[str, Kind] | None,
+    elapsed_s: float,
+) -> ConfirmSummary:
+    """Return the figures of a confirmation; `kinds` maps narrative ids to kinds."""
+
+    def share(found: Sequence[Confirmation]) -> float | None:
+        answered = [c for c in found if c.confirmed is not None]
+        if not answered:
+            return None
+        return sum(bool(c.confirmed) for c in answered) / len(answered)
+
+    by_kind: dict[str, float | None] = {}
+    if kinds is not None:
+        for kind in KINDS:
+            of_kind = [c for c in confirmations if kinds[c.narrative_id] == kind]
+            if of_kind:
+                by_kind[kind] = share(of_kind)
+    return ConfirmSummary(
+        pairs=len(confirmations),
+        confirmed=sum(c.confirmed is True for c in confirmations),
+        not_confirmed=sum(c.confirmed is False for c in confirmations),
+        refused=sum(c.status == "refused" for c in confirmations),
+        failed=sum(c.status == "failed" for c in confirmations),
+        input_tokens=sum(c.input_tokens for c in confirmations),
+        output_tokens=sum(c.output_tokens for c in confirmations),
+        confirmed_share=share(confirmations),
+        confirmed_share_by_kind=by_kind,
+        elapsed_s=elapsed_s,
+    )
+
+
+def pairs_to_confirm(
+    assignments: Sequence[Assignment], sentences: Mapping[str, str]
+) -> list[Pair]:
+    """Return the assignments that state as pairs to confirm, in order.
+
+    `sentences` maps each narrative id to its sentence.
+    """
+    return [
+        Pair(a.narrative_id, sentences[a.narrative_id], a.representative_id, a.passage)
+        for a in assignments
+        if a.supports and a.passage is not None
+    ]
+
+
+@frozen
+class MatchConfirm:
+    """What System 2 confirmed of a match; `supporting_confirmed` per narrative id."""
+
+    calls: ConfirmSummary
+    supporting_confirmed: Mapping[str, int]
+
+
+def summarise_match_confirm(
+    confirmations: Sequence[Confirmation],
+    *,
+    narratives: Sequence[str],
+    elapsed_s: float,
+) -> MatchConfirm:
+    """Return the figures of confirming a match of `narratives`, each message alone."""
+    confirmed = confirmed_figures(
+        confirmations,
+        {c.representative_id: (c.representative_id,) for c in confirmations},
+    )
+    return MatchConfirm(
+        calls=summarise_confirm(confirmations, kinds=None, elapsed_s=elapsed_s),
+        supporting_confirmed={
+            n: confirmed[n].families if n in confirmed else 0 for n in narratives
+        },
     )

@@ -124,9 +124,11 @@ class NameClustersConfig(EntryConfig):
     )
     # SerializeAsAny keeps the kind's own fields in the run's config.yaml.
     decider: SerializeAsAny[DeciderConfig]
+    # System 2, `decider@system_two=KIND`; built only with support.confirm.
+    system_two: SerializeAsAny[DeciderConfig]
     writer: SerializeAsAny[WriterConfig]
 
-    @field_validator("decider", mode="before")
+    @field_validator("decider", "system_two", mode="before")
     @classmethod
     def _decider_by_kind(cls, data: Mapping[str, Any] | KindConfig) -> KindConfig:
         return DeciderFactory.validate(data)
@@ -211,8 +213,10 @@ class MatchNarrativesConfig(EntryConfig):
     )
     # SerializeAsAny keeps the kind's own fields in the run's config.yaml.
     system_one: SerializeAsAny[DeciderConfig]
+    # Built only with support.confirm.
+    system_two: SerializeAsAny[DeciderConfig]
 
-    @field_validator("system_one", mode="before")
+    @field_validator("system_one", "system_two", mode="before")
     @classmethod
     def _decider_by_kind(cls, data: Mapping[str, Any] | KindConfig) -> KindConfig:
         return DeciderFactory.validate(data)
@@ -235,8 +239,9 @@ class InterpretConfig(EntryConfig):
     narratives_dir: Path | None = Field(
         default=None,
         description="a name-clusters or interpret run folder whose narratives are "
-        "copied; only evidence and summary run; an interpret run's placements are "
-        "copied too unless placements_dir is set; null: place and name",
+        "copied; only confirmation (with support.confirm), evidence and summary "
+        "run; an interpret run's placements are copied too unless placements_dir "
+        "is set; null: place and name",
     )
     sampling: SamplingConfig = SamplingConfig()
     placement: PlacementConfig = PlacementConfig()
@@ -290,7 +295,7 @@ GENERATED = (
     ConfigFile(
         "defaults/name_clusters.yaml",
         NameClustersConfig,
-        groups=("decider", "writer"),
+        groups=("decider", "system_two", "writer"),
     ),
     ConfigFile(
         "defaults/place_clusters.yaml",
@@ -298,7 +303,9 @@ GENERATED = (
         groups=("system_one", "system_two"),
     ),
     ConfigFile(
-        "defaults/match_narratives.yaml", MatchNarrativesConfig, groups=("system_one",)
+        "defaults/match_narratives.yaml",
+        MatchNarrativesConfig,
+        groups=("system_one", "system_two"),
     ),
     ConfigFile(
         "defaults/interpret.yaml",

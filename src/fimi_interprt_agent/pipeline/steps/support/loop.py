@@ -1,4 +1,4 @@
-"""Assign texts to candidate narratives: System 1 reads every passage of every text."""
+"""Assign texts to narratives with System 1; confirm its positives with System 2."""
 
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -14,6 +14,8 @@ from fimi_interprt_agent.pipeline.steps.support.steps import (
     AssignConfig,
     Assignment,
     Candidate,
+    Confirmation,
+    Pair,
     Unit,
 )
 
@@ -91,3 +93,29 @@ def assign_groups(
         for i, candidate in enumerate(candidates)
         for u in units
     ]
+
+
+def confirm(
+    pairs: Sequence[Pair],
+    texts: Mapping[str, str],
+    *,
+    decider: Decider[Any],
+    concurrency: int,
+) -> list[Confirmation]:
+    """Return System 2's verdict on each pair, in order, one call per pair.
+
+    It reads the passage System 1's verdict stands on and answers the same
+    question; a refused or failed call leaves the pair without a verdict.
+    """
+    answers = asking.ask_all(
+        decider,
+        [
+            (
+                texts[p.representative_id][p.passage.start : p.passage.end],
+                states_question(p.sentence),
+            )
+            for p in pairs
+        ],
+        concurrency=concurrency,
+    )
+    return [steps.confirmation_of(p, a) for p, a in zip(pairs, answers, strict=True)]

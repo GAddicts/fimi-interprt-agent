@@ -1,12 +1,12 @@
 """Read the prompt, phrases and placements; write narratives, clusters and the trace."""
 
 import json
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-from attrs import asdict
+from attrs import AttrsInstance, asdict, frozen
 
 from nuikit.errors import ConfigError, DataError
 
@@ -15,6 +15,7 @@ from fimi_interprt_agent.pipeline.inputs.manifests.schema import Manifest
 from fimi_interprt_agent.pipeline.steps.naming import steps
 from fimi_interprt_agent.pipeline.steps.naming.steps import (
     ClusterFigures,
+    ConfirmedCover,
     Placements,
     Prompt,
     Prompts,
@@ -23,8 +24,13 @@ from fimi_interprt_agent.pipeline.steps.naming.steps import (
 )
 from fimi_interprt_agent.pipeline.steps.support import report as support_report
 from fimi_interprt_agent.pipeline.steps.support.steps import (
+    KINDS,
+    STATUSES,
     Candidate,
+    Confirmed,
+    Kind,
     MessageInfo,
+    NarrativeStatus,
     Unit,
 )
 
@@ -55,6 +61,7 @@ _NARRATIVES_SCHEMA = pa.schema(
         ("sources", pa.int64()),
         ("earliest", pa.timestamp("us", tz="UTC")),
         ("share", pa.float64()),
+        ("complete", pa.bool_()),
     ]
 )
 _CLUSTERS_SCHEMA = pa.schema(
@@ -71,6 +78,23 @@ _CLUSTERS_SCHEMA = pa.schema(
         ("covered_share_unknown", pa.float64()),
         ("selected", pa.int64()),
         ("review", pa.int64()),
+    ]
+)
+
+_KIND_BY_NAME: Mapping[str, Kind] = {k: k for k in KINDS}
+_STATUS_BY_NAME: Mapping[str, NarrativeStatus] = {s: s for s in STATUSES}
+_JUDGED_COLUMNS = ["id", "sentence", "kind", "status", "cluster_id"]
+_CONFIRMED_COLUMNS = pa.schema(
+    [
+        ("families_confirmed", pa.int64()),
+        ("messages_confirmed", pa.int64()),
+        ("confirmed_share", pa.float64()),
+    ]
+)
+_COVER_COLUMNS = pa.schema(
+    [
+        ("families_covered_confirmed", pa.int64()),
+        ("covered_share_confirmed", pa.float64()),
     ]
 )
 
@@ -234,4 +258,146 @@ def _narrative_row(result: ScopeResult, candidate: Candidate) -> dict[str, objec
         "sources": figures.sources,
         "earliest": figures.earliest,
         "share": figures.share,
+        "complete": candidate.id not in result.incomplete,
     }
+
+
+@frozen
+class Judged:
+    """A narrative as a naming run's table holds it; `cluster_id` None outside one."""
+
+    id: str
+    sentence: str
+    kind: Kind
+    status: NarrativeStatus
+    cluster_id: str | None
+
+
+def read_judged(folder: Path) -> list[Judged]:
+    """Return the narratives of a naming run folder, in table order.
+
+    Raises:
+        DataError: The table is missing or lacks a column, or a kind or status
+            is not one this version writes.
+    """
+    path = folder / _NARRATIVES_FILE
+    if not path.is_file():
+        raise DataError(
+            f"no {_NARRATIVES_FILE} in {folder}; point narratives_dir at a "
+            "name-clusters or interpret run folder"
+        )
+    loading.require_columns(path, _JUDGED_COLUMNS)
+    judged = []
+    for r in pq.read_table(path, columns=_JUDGED_COLUMNS).to_pylist():
+        kind = _KIND_BY_NAME.get(str(r["kind"]))
+        status = _STATUS_BY_NAME.get(str(r["status"]))
+        if kind is None or status is None:
+            raise DataError(
+                f"{path}: narrative {r['id']} has kind {r['kind']} and status "
+                f"{r['status']}; point narratives_dir at a run of this version"
+            )
+        cluster = r["cluster_id"]
+        judged.append(
+            Judged(
+                id=str(r["id"]),
+                sentence=str(r["sentence"]),
+                kind=kind,
+                status=status,
+                cluster_id=None if cluster is None else str(cluster),
+            )
+        )
+    return judged
+
+
+def write_confirmed(
+    folder: Path,
+    confirmed: Mapping[str, Confirmed],
+    *,
+    unconfirmed: Collection[str],
+) -> None:
+    """Add the confirmed support to the narratives and move `unconfirmed` to review.
+
+    Narratives not in `confirmed` get nulls; those in `unconfirmed` become
+    `review` with the reason `unconfirmed`. Columns of the same names are
+    replaced.
+    """
+    path = folder / _NARRATIVES_FILE
+    table = pq.read_table(path)
+    table = table.drop_columns(
+        [n for n in _CONFIRMED_COLUMNS.names if n in table.column_names]
+    )
+    ids = [str(i) for i in table.column("id").to_pylist()]
+    for name, value in (("status", "review"), ("reason", "unconfirmed")):
+        column = [
+            value if i in unconfirmed else old
+            for i, old in zip(ids, table.column(name).to_pylist(), strict=True)
+        ]
+        index = table.schema.get_field_index(name)
+        table = table.set_column(
+            index, table.schema.field(index), pa.array(column, pa.string())
+        )
+    found = [confirmed.get(i) for i in ids]
+    values = {
+        "families_confirmed": [None if c is None else c.families for c in found],
+        "messages_confirmed": [None if c is None else c.messages for c in found],
+        "confirmed_share": [None if c is None else c.share for c in found],
+    }
+    for field in _CONFIRMED_COLUMNS:
+        table = table.append_column(field, pa.array(values[field.name], field.type))
+    pq.write_table(table, path)
+
+
+def write_confirmed_cover(
+    folder: Path,
+    cover: Mapping[str | None, ConfirmedCover],
+    judged: Sequence[Judged],
+) -> tuple[int, int, int, int]:
+    """Add each cluster's coverage on confirmed support and count its statuses again.
+
+    Returns the families covered on confirmed support and those read, then the
+    member messages covered and all members, over the clusters of the table.
+    Columns of the same names are replaced.
+    """
+    path = folder / _CLUSTERS_FILE
+    table = pq.read_table(path)
+    table = table.drop_columns(
+        [n for n in _COVER_COLUMNS.names if n in table.column_names]
+    )
+    ids = [str(i) for i in table.column("cluster_id").to_pylist()]
+    members = table.column("members").to_pylist()
+    read = table.column("families_read").to_pylist()
+    for status in ("selected", "review"):
+        counts = [
+            sum(n.cluster_id == cid and n.status == status for n in judged)
+            for cid in ids
+        ]
+        index = table.schema.get_field_index(status)
+        table = table.set_column(
+            index, table.schema.field(index), pa.array(counts, pa.int64())
+        )
+    none = ConfirmedCover(0, 0)
+    found = [cover.get(cid, none) for cid in ids]
+    values = {
+        "families_covered_confirmed": [c.families for c in found],
+        "covered_share_confirmed": [
+            c.messages / m if m else None for c, m in zip(found, members, strict=True)
+        ],
+    }
+    for field in _COVER_COLUMNS:
+        table = table.append_column(field, pa.array(values[field.name], field.type))
+    pq.write_table(table, path)
+    return (
+        sum(c.families for c in found),
+        sum(read),
+        sum(c.messages for c in found),
+        sum(members),
+    )
+
+
+def add_to_summary(folder: Path, key: str, figures: AttrsInstance) -> None:
+    """Add a stage's figures under `key` to the summary.json a naming run wrote."""
+    path = folder / _SUMMARY_FILE
+    summary = json.loads(path.read_text(encoding="utf-8"))
+    summary[key] = asdict(figures)
+    text = json.dumps(summary, ensure_ascii=False, indent=2)
+    path.write_text(text + "\n", encoding="utf-8")

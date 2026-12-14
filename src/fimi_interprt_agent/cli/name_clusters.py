@@ -6,6 +6,9 @@ Usage:
     fimi-interprt-agent-name-clusters manifest=PATH placements_dir=PATH writer=haiku
         decider=systemone decider.model=MODEL run_name=trial    # one line
 
+    fimi-interprt-agent-name-clusters ... support.confirm=true decider@system_two=haiku
+                      # System 2 then confirms what System 1 found
+
 Writes runs/RUN_NAME/ with the resolved config, its provenance, narratives.parquet,
 assignments.parquet, clusters.parquet, trace.jsonl and summary.json.
 """
@@ -89,8 +92,13 @@ def main(dict_cfg: DictConfig) -> None:
     )
     writer = WriterFactory.from_config(cfg.writer)
     decider = DeciderFactory.from_config(cfg.decider)
+    system_two = (
+        DeciderFactory.from_config(cfg.system_two) if cfg.support.confirm else None
+    )
     first = next(scope.units[0] for scope in prepared.scopes if scope.units)
-    _check_models(writer, decider, prompts, texts[first.representative_id], cfg)
+    _check_models(
+        writer, (decider, system_two), prompts, texts[first.representative_id], cfg
+    )
 
     run_dir = runs.start_run(
         cfg, name=cfg.run_name, runs_dir=paths.RUNS_DIR, repo=paths.ROOT
@@ -110,6 +118,12 @@ def main(dict_cfg: DictConfig) -> None:
         max_failed_share=cfg.max_failed_share,
         run_dir=run_dir,
     ).summary
+    confirmed = None
+    if system_two is not None:
+        confirmed = stage.confirm(
+            run_dir, texts, info, decider=system_two, support=cfg.support
+        )
+        report.add_to_summary(run_dir, "confirm", confirmed)
     log.info(
         "name_clusters_finished",
         run_dir=str(run_dir),
@@ -119,11 +133,16 @@ def main(dict_cfg: DictConfig) -> None:
         elapsed_s=round(summary.elapsed_s, 1),
     )
 
-    _echo(summary, run_dir)
+    _echo(summary, run_dir, confirmed)
 
 
-def _echo(summary: steps.Summary, run_dir: Path) -> None:
-    """Print the run's coverage, its candidates by status and what it cost."""
+def _echo(
+    summary: steps.Summary, run_dir: Path, confirmed: steps.ConfirmFigures | None
+) -> None:
+    """Print the run's coverage, its candidates by status and what it cost.
+
+    `confirmed` holds the confirmation's figures; None: it did not run.
+    """
     click.echo(
         f"{summary.scopes} scopes, {summary.clusters_read} clusters read; coverage: "
         f"{_share(summary.family_coverage)} of families read, "
@@ -154,17 +173,27 @@ def _echo(summary: steps.Summary, run_dir: Path) -> None:
         f"{'undefined' if rate is None else f'{rate:.1f}'} per second), "
         f"{summary.elapsed_s:.0f} s"
     )
+    if summary.incomplete:
+        click.echo(
+            f"{summary.incomplete} selected narratives incomplete: their comparison "
+            "with the rest of their topic did not fit support.max_decisions"
+        )
+    if confirmed is not None:
+        click.echo(steps.confirm_line(confirmed))
     click.echo(f"results in {run_dir}")
 
 
 def _check_models(
     writer: Writer[Any],
-    decider: Decider[Any],
+    deciders: tuple[Decider[Any], Decider[Any] | None],
     prompts: steps.Prompts,
     text: str,
     cfg: NameClustersConfig,
 ) -> None:
-    """Raise a user error unless the writer and the decider each answer once."""
+    """Raise a user error unless the writer and each decider answer once.
+
+    `deciders` are System 1 and System 2, None when it is not asked.
+    """
     try:
         writer.write(
             steps.propose_request(prompts.propose, [text], settings=cfg.naming)
@@ -176,17 +205,20 @@ def _check_models(
         ) from err
     except WriteRefused:
         pass  # A refusal of one request says nothing about the others.
-    try:
-        decider.decide_all(
-            text[: cfg.support.passage_chars], [states_question("a first check")]
-        )
-    except DecisionFailed as err:
-        raise ConfigError(
-            f"the decider gave no answer to a first item: {err.reason}; check the "
-            "decider settings, its server or credentials"
-        ) from err
-    except DecisionRefused:
-        pass  # A refusal of one item says nothing about the others.
+    for key, decider in zip(("decider", "system_two"), deciders, strict=True):
+        if decider is None:
+            continue
+        try:
+            decider.decide_all(
+                text[: cfg.support.passage_chars], [states_question("a first check")]
+            )
+        except DecisionFailed as err:
+            raise ConfigError(
+                f"the {key} decider gave no answer to a first item: {err.reason}; "
+                f"check the {key} settings, its server or credentials"
+            ) from err
+        except DecisionRefused:
+            pass  # A refusal of one item says nothing about the others.
 
 
 def _share(value: float | None) -> str:

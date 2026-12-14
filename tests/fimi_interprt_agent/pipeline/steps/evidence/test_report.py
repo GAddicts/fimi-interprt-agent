@@ -79,3 +79,28 @@ def test_evidence_rows_hold_the_quote_its_offsets_source_and_time(tmp_path):
         (True, "s", time),
         (False, None, None),
     ]
+
+
+def test_supporters_of_a_confirmed_narrative_are_only_its_confirmed_families(
+    tmp_path, write_table
+):
+    write_table(
+        tmp_path,
+        "assignments",
+        {
+            "narrative_id": ["n", "n", "m"],
+            "message_id": ["a", "b", "a"],
+            "representative_id": ["a", "b", "a"],
+            "verdict": ["states", "states", "states"],
+            "states": [0.9, 0.9, 0.9],
+            "passage_start": [0, 0, 0],
+            "passage_end": [4, 4, 4],
+            "confirmed": [False, True, None],
+            "confirm_status": ["answered", "answered", None],
+        },
+    )
+
+    found = report.read_supporters(tmp_path, {"a": "text", "b": "text"})
+
+    assert [s.representative_id for s in found["n"]] == ["b"]
+    assert [s.representative_id for s in found["m"]] == ["a"]

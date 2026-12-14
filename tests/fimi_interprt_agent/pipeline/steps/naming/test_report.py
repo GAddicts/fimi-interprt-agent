@@ -20,6 +20,7 @@ from fimi_interprt_agent.pipeline.steps.sampling.passages import Passage
 from fimi_interprt_agent.pipeline.steps.support.steps import (
     Assignment,
     Candidate,
+    Confirmed,
     Figures,
     Judgement,
     Unit,
@@ -178,6 +179,7 @@ def test_a_run_writes_its_tables_and_coverage_by_family_and_by_message(tmp_path)
         "sources",
         "earliest",
         "share",
+        "complete",
     ]
     assert pq.read_table(tmp_path / "assignments.parquet").num_rows == 3
     rows = pq.read_table(tmp_path / "clusters.parquet").to_pylist()
@@ -191,3 +193,70 @@ def test_a_run_writes_its_tables_and_coverage_by_family_and_by_message(tmp_path)
     assert (written["decisions"], written["decisions_per_s"]) == (2, 1.0)
     trace = (tmp_path / "trace.jsonl").read_text("utf-8").splitlines()
     assert json.loads(trace[0])["message_ids"] == ["r1", "r2"]
+
+
+def _judged_run(write_table, folder):
+    write_table(
+        folder,
+        "narratives",
+        {
+            "id": ["s", "t", "r"],
+            "sentence": ["S.", "T.", "R."],
+            "kind": ["framing", "event", "framing"],
+            "status": ["selected", "selected", "review"],
+            "reason": [None, None, "low_gain"],
+            "cluster_id": ["a", "a", "b"],
+        },
+    )
+    write_table(
+        folder,
+        "clusters",
+        {
+            "cluster_id": ["a", "b"],
+            "members": [4, 2],
+            "families_read": [3, 2],
+            "selected": [2, 0],
+            "review": [0, 1],
+        },
+    )
+
+
+def test_unconfirmed_narratives_go_to_review_and_those_not_asked_get_nulls(
+    tmp_path, write_table
+):
+    _judged_run(write_table, tmp_path)
+
+    report.write_confirmed(
+        tmp_path,
+        {"s": Confirmed(1, 2, 0.25), "t": Confirmed(3, 3, 1.0)},
+        unconfirmed={"s"},
+    )
+
+    rows = pq.read_table(tmp_path / "narratives.parquet").to_pylist()
+    assert [
+        (r["status"], r["reason"], r["families_confirmed"], r["confirmed_share"])
+        for r in rows
+    ] == [
+        ("review", "unconfirmed", 1, 0.25),
+        ("selected", None, 3, 1.0),
+        ("review", "low_gain", None, None),
+    ]
+
+
+def test_coverage_on_confirmed_support_is_added_and_statuses_counted_again(
+    tmp_path, write_table
+):
+    _judged_run(write_table, tmp_path)
+    report.write_confirmed(tmp_path, {"s": Confirmed(0, 0, 0.0)}, unconfirmed={"s"})
+
+    totals = report.write_confirmed_cover(
+        tmp_path,
+        {"a": steps.ConfirmedCover(families=1, messages=2)},
+        report.read_judged(tmp_path),
+    )
+
+    rows = pq.read_table(tmp_path / "clusters.parquet").to_pylist()
+    assert [
+        (r["selected"], r["review"], r["covered_share_confirmed"]) for r in rows
+    ] == [(1, 1, 0.5), (0, 1, 0.0)]
+    assert totals == (1, 5, 2, 6)

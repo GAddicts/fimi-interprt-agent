@@ -297,3 +297,55 @@ def test_listed_pairs_group_each_messages_narratives_in_narrative_order():
         (["n1", "n2"], ["m2"]),
         (["n2"], ["m1"]),
     ]
+
+
+CONFIRMING = SupportConfig(min_support_texts=2, min_confirmed_share=0.5)
+
+
+@pytest.mark.parametrize(
+    ("families", "share", "unconfirmed"),
+    [(2, 0.5, False), (1, 0.5, True), (2, 0.49, True), (2, None, False)],
+)
+def test_a_selected_narrative_is_unconfirmed_below_either_boundary(
+    families, share, unconfirmed
+):
+    confirmed = steps.Confirmed(families=families, messages=families, share=share)
+
+    assert steps.is_unconfirmed(confirmed, settings=CONFIRMING) is unconfirmed
+
+
+def _pair(rep: str) -> steps.Pair:
+    return steps.Pair("n", "bread prices rose", rep, Passage(0, 4))
+
+
+def test_a_failed_confirm_call_leaves_the_pair_unknown_and_is_counted():
+    failed = steps.confirmation_of(_pair("a"), Answer("failed", None, "timeout", 0.0))
+    stated = steps.confirmation_of(_pair("b"), _answer(0.9))
+    rejected = steps.confirmation_of(_pair("c"), _answer(0.1))
+
+    summary = steps.summarise_confirm(
+        [failed, stated, rejected], kinds={"n": "framing"}, elapsed_s=1.0
+    )
+
+    assert [c.confirmed for c in (failed, stated, rejected)] == [None, True, False]
+    assert (summary.failed, summary.confirmed, summary.not_confirmed) == (1, 1, 1)
+    assert summary.confirmed_share == summary.confirmed_share_by_kind["framing"] == 0.5
+
+
+def test_confirmed_support_counts_families_members_and_the_answered_share():
+    found = [
+        steps.Confirmation("n", "a", "answered", "states", 1, 1),
+        steps.Confirmation("n", "b", "answered", "unrelated", 1, 1),
+        steps.Confirmation("n", "c", "failed", None, 0, 0),
+    ]
+
+    figures = steps.confirmed_figures(
+        found, {"a": ("a", "a2"), "b": ("b",), "c": ("c",)}
+    )
+
+    assert figures == {"n": steps.Confirmed(families=1, messages=2, share=0.5)}
+
+
+def test_more_pairs_to_confirm_than_the_limit_are_refused_naming_the_setting():
+    with pytest.raises(ConfigError, match=r"support\.max_confirm_calls"):
+        steps.check_confirm_calls(3, settings=SupportConfig(max_confirm_calls=2))

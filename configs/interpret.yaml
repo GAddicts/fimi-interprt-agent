@@ -2,7 +2,8 @@
 # Every setting with its default: defaults/interpret.yaml (generated).
 # The two deciders come from one group, each at its own key:
 # `decider@system_one=systemone decider@system_two=haiku` selects them; System 2 is
-# built only with `placement.ask_system_two=true` and no placements_dir or narratives_dir.
+# built only with `support.confirm=true`, or with `placement.ask_system_two=true` and
+# no placements_dir or narratives_dir.
 defaults:
   - defaults/interpret@_here_
   - decider@system_one: constant

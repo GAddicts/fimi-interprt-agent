@@ -8,6 +8,9 @@ Usage:
         run_name=trial    # one line
     fimi-interprt-agent-interpret manifest=PATH narratives_dir=PATH ...
                       # only evidence and summary, from a naming run
+    fimi-interprt-agent-interpret manifest=PATH narratives_dir=PATH
+        support.confirm=true decider@system_two=haiku ...
+                      # System 2 confirms a finished run, then evidence and summary
 
 Writes runs/RUN_NAME/ with the resolved config, its provenance, placements.parquet,
 message_topics.parquet, narratives.parquet, assignments.parquet, evidence.parquet,
@@ -107,11 +110,7 @@ def main(dict_cfg: DictConfig) -> None:
             )
     writer = WriterFactory.from_config(cfg.writer)
     system_one = DeciderFactory.from_config(cfg.system_one)
-    system_two = (
-        DeciderFactory.from_config(cfg.system_two)
-        if cfg.placement.ask_system_two and placements_from is None
-        else None
-    )
+    system_two = _system_two(cfg, placements_from)
     taxonomy = taxonomy_loading.load(cfg.taxonomy) if placements_from is None else None
     _check_models(
         writer,
@@ -159,19 +158,28 @@ def main(dict_cfg: DictConfig) -> None:
             with_sources=manifest.messages.source_column is not None,
             run_dir=run_dir,
         )
-    stages.update(
-        _interpret(
-            cfg,
-            texts,
-            info,
-            models=(writer, system_one),
-            prompts=(prompt, prompts),
-            run_dir=run_dir,
-        )
+    finished, confirmed = _interpret(
+        cfg,
+        texts,
+        info,
+        models=(writer, system_one, system_two),
+        prompts=(prompt, prompts),
+        run_dir=run_dir,
     )
+    stages.update(finished)
     summary_report.write_run_summary(stages, run_dir)
     log.info("interpret_finished", run_dir=str(run_dir))
-    _echo(stages, run_dir)
+    _echo(stages, run_dir, confirmed)
+
+
+def _system_two(
+    cfg: InterpretConfig, placements_from: Path | None
+) -> Decider[Any] | None:
+    """Return System 2 when placement or confirmation asks it; None otherwise."""
+    placing = cfg.placement.ask_system_two and placements_from is None
+    if placing or cfg.support.confirm:
+        return DeciderFactory.from_config(cfg.system_two)
+    return None
 
 
 def _place(
@@ -277,16 +285,27 @@ def _interpret(
     texts: Mapping[str, str],
     info: Mapping[str, MessageInfo],
     *,
-    models: tuple[Writer[Any], Decider[Any]],
+    models: tuple[Writer[Any], Decider[Any], Decider[Any] | None],
     prompts: tuple[naming_steps.Prompt, naming_steps.Prompts],
     run_dir: Path,
-) -> dict[str, Mapping[str, Any]]:
-    """Quote and summarise the run's narratives, write them, return the figures.
+) -> tuple[dict[str, Mapping[str, Any]], naming_steps.ConfirmFigures | None]:
+    """Confirm, quote and summarise the run's narratives; return the figures.
 
-    `models` are the writer and System 1; `prompts` the summary's and naming's.
+    `models` are the writer, System 1 and System 2, None when it is not built;
+    `prompts` the summary's and naming's. Confirmation runs with
+    `support.confirm` only; its figures come apart too, None without it.
     """
-    writer, system_one = models
+    writer, system_one, system_two = models
     prompt, naming_prompts = prompts
+    stages: dict[str, Mapping[str, Any]] = {}
+    confirmed = None
+    if system_two is not None and cfg.support.confirm:
+        confirmed = naming_stage.confirm(
+            run_dir, texts, info, decider=system_two, support=cfg.support
+        )
+        stages["confirm"] = summary_report.stage_figures(
+            confirmed, elapsed_s=confirmed.calls.elapsed_s
+        )
     narratives = evidence_report.read_narratives(run_dir)
     supporters = evidence_report.read_supporters(run_dir, texts)
     quoted = [n for n in narratives if evidence_steps.is_quoted(n)]
@@ -333,14 +352,13 @@ def _interpret(
         evidence, info, run_dir / evidence_report.EVIDENCE_FILE
     )
     summary_report.append_trace(trace, run_dir / summary_report.TRACE_FILE)
-    return {
-        "evidence": summary_report.stage_figures(
-            evidence_figures, elapsed_s=evidence_figures.elapsed_s
-        ),
-        "summary": summary_report.stage_figures(
-            summary_figures, elapsed_s=summary_elapsed_s
-        ),
-    }
+    stages["evidence"] = summary_report.stage_figures(
+        evidence_figures, elapsed_s=evidence_figures.elapsed_s
+    )
+    stages["summary"] = summary_report.stage_figures(
+        summary_figures, elapsed_s=summary_elapsed_s
+    )
+    return stages, confirmed
 
 
 def _copy(source: Path, run_dir: Path, names: tuple[str, ...]) -> None:
@@ -389,14 +407,25 @@ def _check_models(
             pass  # A refusal of one item says nothing about the others.
 
 
-def _echo(stages: Mapping[str, Mapping[str, Any]], run_dir: Path) -> None:
-    """Print each stage's outcome and what it cost."""
+def _echo(
+    stages: Mapping[str, Mapping[str, Any]],
+    run_dir: Path,
+    confirmed: naming_steps.ConfirmFigures | None,
+) -> None:
+    """Print each stage's outcome and what it cost; `confirmed` None: not run."""
     for stage in ("placement", "naming"):
         figures = stages[stage]
         if "reused_from" in figures:
             click.echo(f"{stage}: reused from {figures['reused_from']}")
         else:
             click.echo(f"{stage}: {figures['wall_s']:.0f} s")
+    if stages["naming"].get("incomplete"):
+        click.echo(
+            f"{stages['naming']['incomplete']} selected narratives incomplete: their "
+            "comparison with the rest of their topic did not fit support.max_decisions"
+        )
+    if confirmed is not None:
+        click.echo(naming_steps.confirm_line(confirmed))
     evidence, summary = stages["evidence"], stages["summary"]
     statuses = ", ".join(f"{n} {s}" for s, n in evidence["statuses"].items())
     rate = evidence["decisions_per_s"]

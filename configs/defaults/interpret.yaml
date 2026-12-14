@@ -10,7 +10,7 @@ manifest: ???
 root: null  # folder the manifest's files must lie in; null: the project root
 taxonomy: ???  # read only when placement runs
 placements_dir: null  # a place-clusters or interpret run folder whose placements are copied instead of placing again; null: place
-narratives_dir: null  # a name-clusters or interpret run folder whose narratives are copied; only evidence and summary run; an interpret run's placements are copied too unless placements_dir is set; null: place and name
+narratives_dir: null  # a name-clusters or interpret run folder whose narratives are copied; only confirmation (with support.confirm), evidence and summary run; an interpret run's placements are copied too unless placements_dir is set; null: place and name
 sampling:
   duplicate_similarity: 0.995  # members this similar are one family
   min_families: 8  # fewer families: the cluster gets no sets
@@ -52,6 +52,9 @@ support:
   passage_chars: 6000  # longer texts are split at paragraph, then sentence ends, and each passage is asked
   narratives_per_request: 20  # System 1 questions asked in one call about one passage; 1: one call per narrative
   max_decisions: 500000  # a run whose estimate of System 1 decisions is larger is refused before any call
+  confirm: false  # true: System 2 reads again each text System 1 says states a narrative, on the same passage, one text per duplicate family
+  confirm_concurrency: 8  # System 2 calls at once
+  max_confirm_calls: 20000  # more pairs to confirm: the run stops before any System 2 call, the earlier tables written
   max_members_read: 2000  # provisional; per cluster; more members in scope: whole families drawn at random up to this many members
   min_support_texts: 3  # provisional; fewer supporting families: never selected, and in review as low_support unless unsupported or redundant
   overlap_penalty: 0.5  # provisional; a candidate's gain loses this much per supporting family already covered
@@ -59,6 +62,10 @@ support:
   redundant_share: 0.5  # provisional; a candidate not selected whose supporting families are covered by selected ones of its kind at least this much is redundant; 0.8 tripled the review queue on two stored runs and selected the same
   generic_share: 0.8  # provisional; a candidate supported by more than this share of its scope's families is kept for review as too_broad, never selected; at 0.5 a topic's central interpretation was set aside
   scope_neighbours: 5  # provisional; a candidate is first compared only with the texts of its own cluster and of this many clusters of its topic with the most similar centroids, and with the rest of the topic once the cover picks it; null: every candidate with the whole topic at once
+  expected_pick_share: 0.25  # provisional; the decisions guard expects the cover to pick this share of the candidates; two measured runs selected 22% and 29%
+  confirm_statuses: ["selected"]  # used only with confirm
+  confirm_kinds: ["framing", "statement", "event", "unknown"]  # used only with confirm
+  min_confirmed_share: 0.5  # provisional; a selected narrative System 2 read goes to review as unconfirmed when it confirms fewer than min_support_texts families, or a share of the families it answered about below this
 
 evidence:
   texts_per_narrative: 12  # provisional; supporting texts whose passage is split into sentences, one per duplicate family

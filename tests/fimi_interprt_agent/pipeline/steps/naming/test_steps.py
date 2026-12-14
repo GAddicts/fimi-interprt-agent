@@ -19,7 +19,11 @@ from fimi_interprt_agent.pipeline.steps.naming.steps import (
     ScopeCluster,
 )
 from fimi_interprt_agent.pipeline.steps.sampling.families import Family
-from fimi_interprt_agent.pipeline.steps.support.steps import SupportConfig, Unit
+from fimi_interprt_agent.pipeline.steps.support.steps import (
+    Confirmation,
+    SupportConfig,
+    Unit,
+)
 
 SETTINGS = NamingConfig(sample_size=4, candidates_per_cluster=2)
 PLACEMENTS = Placements(topics={"a": "t1", "b": "t1"}, on_topic=frozenset({"r1"}))
@@ -244,8 +248,49 @@ def test_without_neighbourhoods_the_estimate_has_no_stage_b():
     assert (found.stage_a, found.stage_b) == (3 * 5 * 7, 0)
 
 
-def test_an_estimate_above_the_limit_names_each_stage():
-    with pytest.raises(ConfigError, match=r"stage A 5.*stage B at most 6"):
-        steps.check_estimate(
-            steps.Estimate(5, 6, 0), settings=SupportConfig(max_decisions=10)
-        )
+def test_the_estimate_expects_a_share_of_candidates_picked_below_the_bound():
+    scope = _scope_of_three({"a": ("b",), "b": ("a",), "c": ("b",)})
+    counts = {u.representative_id: 1 for u in (*scope.units, *scope.unclustered)}
+    naming = NamingConfig(candidates_per_cluster=2, events_per_cluster=0, rounds=1)
+    support = SupportConfig(min_gain=1, expected_pick_share=0.5)
+
+    found = steps.estimate(scope, counts, naming=naming, support=support)
+
+    # Six candidates, three expected picked, each against 7 minus a mean
+    # neighbourhood of 5 texts; the bound picks all six against 7 minus 3.
+    assert (found.stage_b_expected, found.stage_b) == (3 * 2, 6 * 4)
+    assert (found.unclustered_expected, found.unclustered) == (3, 6)
+
+
+def test_a_run_within_the_limit_on_expected_figures_passes_above_the_upper_bound():
+    within = steps.Estimate(5, 60, 60, stage_b_expected=3, unclustered_expected=2)
+
+    steps.check_estimate(within, settings=SupportConfig(max_decisions=10))
+
+
+def test_a_run_is_refused_when_stage_a_and_the_expected_figures_exceed_the_limit():
+    above = steps.Estimate(5, 60, 0, stage_b_expected=6)
+
+    with pytest.raises(ConfigError, match=r"stage A 5.*stage B 6 expected, at most 60"):
+        steps.check_estimate(above, settings=SupportConfig(max_decisions=10))
+
+
+def test_confirmed_cover_counts_by_cluster_only_confirmed_support_of_selected_ones():
+    confirmations = [
+        Confirmation("s", "a1", "answered", "states", 1, 1),
+        Confirmation("s", "a2", "answered", "unrelated", 1, 1),
+        Confirmation("s", "x1", "answered", "states", 1, 1),
+        Confirmation("r", "b1", "answered", "states", 1, 1),
+    ]
+
+    cover = steps.confirmed_cover(
+        confirmations,
+        {"s"},
+        members={"a1": ("a1", "a3"), "a2": ("a2",), "x1": ("x1",), "b1": ("b1",)},
+        cluster_of={"a1": "a", "a2": "a", "x1": None, "b1": "b"},
+    )
+
+    assert cover == {
+        "a": steps.ConfirmedCover(families=1, messages=2),
+        None: steps.ConfirmedCover(families=1, messages=1),
+    }

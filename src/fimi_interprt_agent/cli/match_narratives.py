@@ -4,6 +4,8 @@ Usage:
 
     fimi-interprt-agent-match-narratives narratives=PATH messages=PATH
         decider@system_one=systemone system_one.model=MODEL run_name=trial    # one line
+    fimi-interprt-agent-match-narratives ... support.confirm=true
+        decider@system_two=haiku    # System 2 reads again what System 1 says states
 
 Writes runs/RUN_NAME/ with the resolved config, its provenance, assignments.parquet
 and summary.json.
@@ -12,6 +14,8 @@ and summary.json.
 import logging
 import time
 from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
 
 import click
 import hydra
@@ -27,13 +31,19 @@ from fimi_interprt_agent import paths
 from fimi_interprt_agent.config import MatchNarrativesConfig
 from fimi_interprt_agent.pipeline.models.decisions import asking
 from fimi_interprt_agent.pipeline.models.decisions.base import (
+    Decider,
     DeciderFactory,
     DecisionFailed,
     DecisionRefused,
 )
 from fimi_interprt_agent.pipeline.models.decisions.questions import states_question
 from fimi_interprt_agent.pipeline.steps.support import loop, report, steps
-from fimi_interprt_agent.pipeline.steps.support.steps import Candidate, Unit
+from fimi_interprt_agent.pipeline.steps.support.steps import (
+    Assignment,
+    Candidate,
+    MatchConfirm,
+    Unit,
+)
 
 # Loads .env and sets PROJECT_ROOT for ${oc.env:...} in configs.
 rootutils.setup_root(__file__, indicator=".project-root")
@@ -76,16 +86,13 @@ def main(dict_cfg: DictConfig) -> None:
     )
     steps.check_decisions(estimate, settings=cfg.support)
     system_one = DeciderFactory.from_config(cfg.system_one)
+    system_two = (
+        DeciderFactory.from_config(cfg.system_two) if cfg.support.confirm else None
+    )
     first = next(iter(texts.values()))[: cfg.support.passage_chars]
-    try:
-        system_one.decide_all(first, [states_question(candidates[0].sentence)])
-    except DecisionFailed as err:
-        raise ConfigError(
-            f"the system_one decider gave no answer to a first question: "
-            f"{err.reason}; check the system_one settings, its server or credentials"
-        ) from err
-    except DecisionRefused:
-        pass  # A refusal of one question says nothing about the others.
+    for key, decider in (("system_one", system_one), ("system_two", system_two)):
+        if decider is not None:
+            _check(decider, key=key, text=first, sentence=candidates[0].sentence)
 
     run_dir = runs.start_run(
         cfg, name=cfg.run_name, runs_dir=paths.RUNS_DIR, repo=paths.ROOT
@@ -117,6 +124,12 @@ def main(dict_cfg: DictConfig) -> None:
         run_dir / report.ASSIGNMENTS_FILE,
     )
     report.write_summary(summary, run_dir)
+    confirmed = None
+    if system_two is not None:
+        confirmed = _confirm(
+            cfg, assignments, candidates, texts, decider=system_two, run_dir=run_dir
+        )
+        report.write_summary(summary, run_dir, confirm=confirmed)
     log.info(
         "match_narratives_finished",
         run_dir=str(run_dir),
@@ -136,7 +149,59 @@ def main(dict_cfg: DictConfig) -> None:
         f"pairs unanswered), {'undefined' if rate is None else f'{rate:.1f}'} per "
         f"second, {summary.elapsed_s:.0f} s"
     )
+    if confirmed is not None:
+        calls = confirmed.calls
+        share = calls.confirmed_share
+        click.echo(
+            f"System 2 confirmed {calls.confirmed} of {calls.pairs} pairs "
+            f"({'undefined' if share is None else f'{share:.0%}'}), "
+            f"{calls.refused} refused, {calls.failed} failed; {calls.input_tokens} "
+            f"input and {calls.output_tokens} output tokens, {calls.elapsed_s:.0f} s"
+        )
     click.echo(f"results in {run_dir}")
+
+
+def _check(decider: Decider[Any], *, key: str, text: str, sentence: str) -> None:
+    """Raise a user error unless `decider` answers a first question."""
+    try:
+        decider.decide_all(text, [states_question(sentence)])
+    except DecisionFailed as err:
+        raise ConfigError(
+            f"the {key} decider gave no answer to a first question: "
+            f"{err.reason}; check the {key} settings, its server or credentials"
+        ) from err
+    except DecisionRefused:
+        pass  # A refusal of one question says nothing about the others.
+
+
+def _confirm(
+    cfg: MatchNarrativesConfig,
+    assignments: Sequence[Assignment],
+    candidates: Sequence[Candidate],
+    texts: Mapping[str, str],
+    *,
+    decider: Decider[Any],
+    run_dir: Path,
+) -> MatchConfirm:
+    """Have System 2 read again each pair that states; return the figures.
+
+    Raises:
+        ConfigError: There are more pairs than `support.max_confirm_calls`; the
+            tables written so far stay.
+    """
+    start_s = time.perf_counter()
+    pairs = steps.pairs_to_confirm(assignments, {c.id: c.sentence for c in candidates})
+    steps.check_confirm_calls(len(pairs), settings=cfg.support)
+    log.info("confirm_started", pairs=len(pairs))
+    confirmations = loop.confirm(
+        pairs, texts, decider=decider, concurrency=cfg.support.confirm_concurrency
+    )
+    report.add_confirmation(run_dir / report.ASSIGNMENTS_FILE, confirmations)
+    return steps.summarise_match_confirm(
+        confirmations,
+        narratives=[c.id for c in candidates],
+        elapsed_s=time.perf_counter() - start_s,
+    )
 
 
 def _groups(

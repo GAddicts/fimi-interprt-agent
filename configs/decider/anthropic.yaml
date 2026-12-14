@@ -4,4 +4,5 @@ kind: "anthropic"
 model: "claude-haiku-5-5"
 effort: "low"  # low|medium|high|xhigh|max
 max_tokens: 2048  # thinking tokens count toward it
+max_retries: 8  # rate-limit, overload, server and connection errors are tried again this many times, with growing pauses; then the call fails
 api_key: null

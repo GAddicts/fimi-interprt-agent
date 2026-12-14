@@ -122,3 +122,27 @@ def test_pairs_of_messages_past_the_limit_are_dropped(
 
     rows = pq.read_table(run_dir / "assignments.parquet").to_pylist()
     assert [(r["narrative_id"], r["message_id"]) for r in rows] == [("n1", "m1")]
+
+
+def test_with_confirm_system_two_reads_again_the_pairs_that_state(
+    tmp_path, monkeypatch, write_table, capsys
+):
+    run_dir = _run(
+        tmp_path,
+        monkeypatch,
+        write_table,
+        "limit_messages=2",
+        "support.confirm=true",
+        "decider@system_two=constant",
+        "system_two.answer=disputes",
+    )
+
+    rows = pq.read_table(run_dir / "assignments.parquet").to_pylist()
+    assert {(r["system_two_verdict"], r["confirmed"]) for r in rows} == {
+        ("disputes", False)
+    }
+    summary = json.loads((run_dir / "summary.json").read_text("utf-8"))
+    calls = summary["confirm"]["calls"]
+    assert (calls["pairs"], calls["confirmed_share"]) == (4, 0.0)
+    assert summary["confirm"]["supporting_confirmed"] == {"n1": 0, "n2": 0}
+    assert "System 2 confirmed 0 of 4 pairs" in capsys.readouterr().out

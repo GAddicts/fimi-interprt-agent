@@ -1,8 +1,11 @@
 # Entry config of `fimi-interprt-agent-name-clusters`: values set below change every run of this repo.
 # Every setting with its default: defaults/name_clusters.yaml (generated).
+# System 1 is `decider=KIND`; System 2, `decider@system_two=haiku`, is built only
+# with `support.confirm=true`.
 defaults:
   - defaults/name_clusters@_here_
   - decider: constant
+  - decider@system_two: constant
   - writer: scripted
   - hydra: default
   - _self_

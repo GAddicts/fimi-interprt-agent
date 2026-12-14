@@ -1,9 +1,11 @@
 # Entry config of `fimi-interprt-agent-match-narratives`: values set below change every run of this repo.
 # Every setting with its default: defaults/match_narratives.yaml (generated).
-# `decider@system_one=systemone system_one.model=MODEL` selects System 1.
+# `decider@system_one=systemone system_one.model=MODEL` selects System 1;
+# `decider@system_two=haiku` System 2, built only with `support.confirm=true`.
 defaults:
   - defaults/match_narratives@_here_
   - decider@system_one: constant
+  - decider@system_two: constant
   - hydra: default
   - _self_
 

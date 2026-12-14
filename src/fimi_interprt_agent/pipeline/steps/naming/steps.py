@@ -1,10 +1,11 @@
 """Pure steps of naming: scopes, what the writer sees, its requests, and the summary."""
 
 import hashlib
+import math
 import re
 import statistics
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any, Literal, Self
 
 import numpy as np
@@ -29,6 +30,8 @@ from fimi_interprt_agent.pipeline.steps.support.steps import (
     STATUSES,
     Assignment,
     Candidate,
+    Confirmation,
+    ConfirmSummary,
     Figures,
     Judgement,
     Kind,
@@ -238,16 +241,23 @@ class Estimate:
 
     `stage_a` counts every candidate a cluster may propose against its
     neighbourhood's passages; `stage_b` and `unclustered` are upper bounds, from
-    the most candidates the cover can pick.
+    the most candidates the cover can pick, and their `_expected` figures assume
+    the cover picks `expected_pick_share` of the candidates.
     """
 
     stage_a: int
     stage_b: int
     unclustered: int
+    stage_b_expected: int = 0
+    unclustered_expected: int = 0
 
     @property
     def total(self) -> int:
         return self.stage_a + self.stage_b + self.unclustered
+
+    @property
+    def expected(self) -> int:
+        return self.stage_a + self.stage_b_expected + self.unclustered_expected
 
 
 def estimate(
@@ -263,7 +273,10 @@ def estimate(
     per round. The cover picks
     at most one candidate per `min_gain` families, and never more than there are
     candidates; each picked one is then compared with the passages outside the
-    smallest neighbourhood and with those of the texts in no cluster.
+    smallest neighbourhood and with those of the texts in no cluster. The
+    expected figures take `expected_pick_share` of the candidates as picked, at
+    most the bound, each compared with the passages outside the mean
+    neighbourhood.
     """
     per_cluster = (naming.candidates_per_cluster + naming.events_per_cluster) * (
         naming.rounds
@@ -274,28 +287,35 @@ def estimate(
 
     whole = count(scope.units)
     near = [count(scope.neighbourhood(c.cluster_id)) for c in scope.clusters]
-    picks = per_cluster * len(scope.clusters)
+    candidates = per_cluster * len(scope.clusters)
+    picks = candidates
     if support.min_gain > 0:
         picks = min(picks, int(len(scope.units) // support.min_gain))
+    expected_picks = min(picks, candidates * support.expected_pick_share)
+    outside = statistics.fmean([whole - n for n in near]) if near else 0.0
     return Estimate(
         stage_a=per_cluster * sum(near),
         stage_b=picks * (whole - min(near, default=whole)),
         unclustered=picks * count(scope.unclustered),
+        stage_b_expected=math.ceil(expected_picks * outside),
+        unclustered_expected=math.ceil(expected_picks * count(scope.unclustered)),
     )
 
 
 def check_estimate(found: Estimate, *, settings: SupportConfig) -> None:
-    """Refuse a run whose estimate of decisions exceeds `max_decisions`.
+    """Refuse a run whose stage A and expected later stages exceed `max_decisions`.
 
     Raises:
-        ConfigError: The estimate is above the limit.
+        ConfigError: Stage A plus the expected figures are above the limit.
     """
-    if found.total > settings.max_decisions:
+    if found.expected > settings.max_decisions:
         raise ConfigError(
-            f"about {found.total} System 1 decisions may be needed (stage A "
+            f"about {found.expected} System 1 decisions are expected (stage A "
             f"{found.stage_a}, counted for every candidate a cluster may propose; "
-            f"stage B at most {found.stage_b}; texts in no cluster at most "
-            f"{found.unclustered}), above support.max_decisions "
+            f"stage B {found.stage_b_expected} expected, at most {found.stage_b}; "
+            f"texts in no cluster {found.unclustered_expected} expected, at most "
+            f"{found.unclustered}; expected with support.expected_pick_share "
+            f"{settings.expected_pick_share}), above support.max_decisions "
             f"({settings.max_decisions}); raise support.max_decisions, lower "
             "support.scope_neighbours or read fewer texts or clusters"
         )
@@ -586,7 +606,9 @@ class ScopeResult:
     """A named scope: candidates, their verdicts and judgements, and the calls made.
 
     `assign_elapsed_s` is the time System 1 took over the scope's assignments;
-    `decisions` counts its decisions by stage.
+    `decisions` counts its decisions by stage. `incomplete` holds the picked
+    candidates whose comparison with the rest of the scope or with its texts in
+    no cluster did not fit `max_decisions`.
     """
 
     scope: Scope
@@ -599,6 +621,7 @@ class ScopeResult:
     assign_elapsed_s: float
     decisions: StageDecisions = StageDecisions()
     kinds: Mapping[str, KindAnswer] = field(factory=dict)
+    incomplete: frozenset[str] = frozenset()
 
     @property
     def covered(self) -> frozenset[str]:
@@ -716,7 +739,9 @@ class Summary:
     `unclustered_coverage` the share of them a selected narrative covers. None
     when the denominator is 0. `coverage_by_kind` gives both shares for the
     selected narratives of each kind alone, `candidates_by_kind` the statuses of
-    each kind. `decisions_by_stage` splits `decisions`;
+    each kind. `incomplete` counts the selected narratives whose comparison
+    with the rest of their topic did not fit `max_decisions`.
+    `decisions_by_stage` splits `decisions`;
     `decisions_per_s` is over the time System 1 assigned.
     """
 
@@ -729,6 +754,7 @@ class Summary:
     candidates_by_kind: Mapping[str, Mapping[str, int]]
     coverage_by_kind: Mapping[str, KindCoverage]
     review_reasons: Mapping[str, int]
+    incomplete: int
     rounds: Mapping[str, int]
     median_cluster_coverage: float | None
     unclustered_read: int
@@ -809,6 +835,9 @@ def summarise(
         review_reasons=dict(
             sorted(Counter(j.reason for j in judged if j.reason).items())
         ),
+        incomplete=sum(
+            r.judgements[c].status == "selected" for r in results for c in r.incomplete
+        ),
         rounds=dict(sorted(Counter(p.status for p in proposals).items())),
         median_cluster_coverage=(
             statistics.median([s for s in shares if s is not None])
@@ -835,4 +864,82 @@ def summarise(
         assign_elapsed_s=assign_s,
         decisions_per_s=decisions / assign_s if assign_s > 0 else None,
         elapsed_s=elapsed_s,
+    )
+
+
+@frozen
+class ConfirmedCover:
+    """Families and member messages a selected narrative's confirmed support covers."""
+
+    families: int
+    messages: int
+
+
+def confirmed_cover(
+    confirmations: Sequence[Confirmation],
+    selected: Collection[str],
+    *,
+    members: Mapping[str, Sequence[str]],
+    cluster_of: Mapping[str, str | None],
+) -> dict[str | None, ConfirmedCover]:
+    """Return, per cluster, what the confirmed support of `selected` covers.
+
+    `members` maps each representative to its family's members, `cluster_of`
+    each message to its cluster; a family's cluster is its representative's,
+    None for a family in no cluster.
+    """
+    reps = {
+        c.representative_id
+        for c in confirmations
+        if c.confirmed and c.narrative_id in selected
+    }
+    found: dict[str | None, list[str]] = {}
+    for rep in sorted(reps):
+        found.setdefault(cluster_of.get(rep), []).append(rep)
+    return {
+        cluster: ConfirmedCover(
+            families=len(found_reps),
+            messages=sum(len(members[r]) for r in found_reps),
+        )
+        for cluster, found_reps in found.items()
+    }
+
+
+@frozen
+class ConfirmFigures:
+    """What confirming a naming run found: System 2's calls and what they changed.
+
+    `calls` holds the pairs' figures; `moved_to_review` counts the selected
+    narratives that became `unconfirmed`; the coverage shares are over the
+    families read and the member messages of the clusters, None when there are
+    none; `unclustered_covered_confirmed` counts families in no cluster.
+    """
+
+    calls: ConfirmSummary
+    narratives_asked: int
+    moved_to_review: int
+    family_coverage_confirmed: float | None
+    message_coverage_confirmed: float | None
+    unclustered_covered_confirmed: int
+
+
+def confirm_line(figures: ConfirmFigures) -> str:
+    """Return one line on a confirmation's outcome and cost."""
+
+    def share(value: float | None) -> str:
+        return "undefined" if value is None else f"{value:.0%}"
+
+    calls = figures.calls
+    by_kind = ", ".join(
+        f"{kind} {share(value)}"
+        for kind, value in calls.confirmed_share_by_kind.items()
+    )
+    return (
+        f"System 2 confirmed {calls.confirmed} of {calls.pairs} pairs "
+        f"({share(calls.confirmed_share)}; {by_kind}), {calls.refused} refused, "
+        f"{calls.failed} failed; {figures.moved_to_review} narratives to review as "
+        "unconfirmed; coverage on confirmed support "
+        f"{share(figures.family_coverage_confirmed)} of families; "
+        f"{calls.input_tokens} input and {calls.output_tokens} output tokens, "
+        f"{calls.elapsed_s:.0f} s"
     )

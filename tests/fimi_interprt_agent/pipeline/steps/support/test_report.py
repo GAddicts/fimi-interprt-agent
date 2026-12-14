@@ -7,7 +7,7 @@ from nuikit.errors import DataError
 
 from fimi_interprt_agent.pipeline.steps.sampling.passages import Passage
 from fimi_interprt_agent.pipeline.steps.support import report
-from fimi_interprt_agent.pipeline.steps.support.steps import Assignment
+from fimi_interprt_agent.pipeline.steps.support.steps import Assignment, Confirmation
 
 
 def test_every_member_of_a_family_gets_its_representatives_verdict(tmp_path):
@@ -69,3 +69,45 @@ def test_pairs_read_once_each_in_table_order(tmp_path, write_table):
     )
 
     assert pairs == [("a", "x"), ("b", "y")]
+
+
+def test_stated_pairs_keep_their_passage_and_families_list_every_member(
+    tmp_path, write_table
+):
+    write_table(
+        tmp_path,
+        "assignments",
+        {
+            "narrative_id": ["n", "n", "n", "m"],
+            "message_id": ["r", "r2", "q", "r"],
+            "representative_id": ["r", "r", "q", "r"],
+            "verdict": ["states", "states", "unrelated", "disputes"],
+            "passage_start": [2, 2, 0, 0],
+            "passage_end": [9, 9, 4, 4],
+        },
+    )
+
+    stated = report.read_stated(tmp_path / "assignments.parquet")
+
+    assert stated.passages == {("n", "r"): Passage(2, 9)}
+    assert stated.members == {"r": ("r", "r2"), "q": ("q",)}
+
+
+def test_confirmation_reaches_every_member_row_and_replaces_older_columns(tmp_path):
+    found = Assignment("n", "r", "answered", "states", 0.9, 0.0, Passage(0, 4), 1, 2, 1)
+    other = Assignment("m", "r", "answered", "states", 0.9, 0.0, Passage(0, 4), 1, 2, 1)
+    path = tmp_path / "assignments.parquet"
+    report.write_assignments([found, other], {"r": ("r", "r2")}, path)
+    old = Confirmation("n", "r", "failed", None, 0, 0)
+    new = Confirmation("n", "r", "answered", "unrelated", 3, 1)
+
+    report.add_confirmation(path, [old])
+    report.add_confirmation(path, [new])
+
+    rows = pq.read_table(path).to_pylist()
+    assert [(r["narrative_id"], r["confirmed"], r["confirm_status"]) for r in rows] == [
+        ("n", False, "answered"),
+        ("n", False, "answered"),
+        ("m", None, None),
+        ("m", None, None),
+    ]

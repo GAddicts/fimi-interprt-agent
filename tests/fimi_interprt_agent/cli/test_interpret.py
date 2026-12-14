@@ -6,7 +6,8 @@ from typing import ClassVar
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
-from attrs import define
+import pytest
+from attrs import define, field
 from hydra import compose, initialize_config_dir
 
 from fimi_interprt_agent import paths
@@ -52,11 +53,30 @@ class TopicDecider(Decider[DeciderConfig]):
         return Decision(answer, probabilities, 0.9, input_tokens=1, output_tokens=1)
 
 
+@define
+class ClusterADecider(Decider[DeciderConfig]):
+    """System 2 that says only texts of cluster a state; it keeps what it read."""
+
+    kind: ClassVar[str] = "cluster_a"
+    read: list[str] = field(factory=list)
+
+    def decide(self, state: str, question: Question) -> Decision:
+        self.read.append(state)
+        answer = "states" if "Note a" in state else "unrelated"
+        probabilities = {n: float(n == answer) for n in question.answers}
+        return Decision(answer, probabilities, 1.0, input_tokens=3, output_tokens=2)
+
+
+SYSTEM_TWO = ClusterADecider(DeciderConfig(kind="cluster_a"))
+
+
 class FakeDeciderFactory:
-    """Factory that builds a `TopicDecider` whatever the config."""
+    """Factory that builds a `TopicDecider`, or `SYSTEM_TWO` for answer=unrelated."""
 
     @staticmethod
-    def from_config(config: object) -> TopicDecider:
+    def from_config(config: object) -> TopicDecider | ClusterADecider:
+        if getattr(config, "answer", None) == "unrelated":
+            return SYSTEM_TWO
         return TopicDecider(DeciderConfig(kind="topic"))
 
 
@@ -257,3 +277,77 @@ def test_interpret_writes_the_tables_of_place_then_name_clusters(tmp_path, monke
     alone = json.loads((named / "summary.json").read_text("utf-8"))
     assert summary["naming"]["decisions_by_stage"] == alone["decisions_by_stage"]
     assert summary["naming"]["unclustered_read"] == alone["unclustered_read"] == 2
+
+
+CONFIRM = [
+    "support.confirm=true",
+    "decider@system_two=constant",
+    "system_two.answer=unrelated",
+]
+
+
+def test_narratives_dir_with_confirm_confirms_a_stored_run_and_quotes_only_confirmed(
+    tmp_path, monkeypatch, capsys
+):
+    first = _run(tmp_path, monkeypatch, "first")
+    SYSTEM_TWO.read.clear()
+
+    run_dir = _run(
+        tmp_path, monkeypatch, "confirmed", f"narratives_dir={first}", *CONFIRM
+    )
+
+    narratives = pq.read_table(run_dir / "narratives.parquet").to_pylist()
+    selected, redundant = narratives
+    # The first check, then one call per supporting family of the selected one.
+    assert len(SYSTEM_TWO.read) == 1 + selected["families"]
+    assert (redundant["families_confirmed"], redundant["status"]) == (
+        None,
+        "redundant",
+    )
+    assert (selected["families_confirmed"], selected["status"]) == (8, "selected")
+    rows = pq.read_table(run_dir / "assignments.parquet").to_pylist()
+    assert {r["confirmed"] for r in rows if r["narrative_id"] == selected["id"]} == {
+        True,
+        False,
+    }
+    quotes = pq.read_table(run_dir / "evidence.parquet").to_pylist()
+    assert quotes and all(q["message_id"].startswith("a") for q in quotes)
+    summary = json.loads((run_dir / "summary.json").read_text("utf-8"))
+    assert list(summary) == ["placement", "naming", "confirm", "evidence", "summary"]
+    assert summary["naming"] == {"reused_from": str(first)}
+    assert summary["confirm"]["calls"]["confirmed"] == 8
+    clusters = pq.read_table(run_dir / "clusters.parquet").to_pylist()
+    assert [c["covered_share_confirmed"] for c in clusters] == [1.0, 0.0]
+    assert "System 2 confirmed 8 of" in capsys.readouterr().out
+
+
+def test_a_narrative_whose_confirmed_share_is_too_low_goes_to_review(
+    tmp_path, monkeypatch
+):
+    run_dir = _run(
+        tmp_path, monkeypatch, "strict", *CONFIRM, "support.min_confirmed_share=0.9"
+    )
+
+    narratives = pq.read_table(run_dir / "narratives.parquet").to_pylist()
+    assert (narratives[0]["status"], narratives[0]["reason"]) == (
+        "review",
+        "unconfirmed",
+    )
+    assert narratives[0]["summary_status"] is None
+
+
+def test_too_many_pairs_to_confirm_stop_the_run_after_the_naming_tables(
+    tmp_path, monkeypatch
+):
+    SYSTEM_TWO.read.clear()
+
+    with pytest.raises(SystemExit) as exit_info:
+        _run(tmp_path, monkeypatch, "capped", *CONFIRM, "support.max_confirm_calls=1")
+
+    run_dir = tmp_path / "runs" / "capped"
+    assert exit_info.value.code == 2
+    assert (run_dir / "narratives.parquet").is_file()
+    assert "confirmed" not in pq.read_schema(run_dir / "assignments.parquet").names
+    assert not (run_dir / "evidence.parquet").exists()
+    # Only the first check of the models reached System 2.
+    assert len(SYSTEM_TWO.read) == 1

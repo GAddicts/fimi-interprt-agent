@@ -277,9 +277,9 @@ NEIGHBOURS = {"a": ("b",), "b": ("a",), "c": ("b",)}
 ONE_ROUND = NamingConfig(sample_size=4, rounds=1, min_words=1, length_retries=0)
 
 
-def _scoped(neighbours, unclustered=()) -> Scope:
+def _scoped(neighbours, unclustered=(), texts=SCOPED_TEXTS) -> Scope:
     clusters = {}
-    for rep in SCOPED_TEXTS:
+    for rep in texts:
         if rep[0] != "u":
             clusters.setdefault(rep[0], []).append(Unit(rep, (rep,), rep[0]))
     return Scope(
@@ -292,10 +292,18 @@ def _scoped(neighbours, unclustered=()) -> Scope:
     )
 
 
-def _name_scoped(scope: Scope, support=SUPPORT, decider=None, max_failed_share=1.0):
+def _name_scoped(
+    scope: Scope,
+    support=SUPPORT,
+    *,
+    decider=None,
+    max_failed_share=1.0,
+    texts=SCOPED_TEXTS,
+    max_decisions=None,
+):
     return loop.name_scope(
         scope,
-        SCOPED_TEXTS,
+        texts,
         writer=EchoWriter(WriterConfig(kind="echo")),
         decider=decider or KeywordDecider(DeciderConfig(kind="keyword")),
         prompts=PROMPTS,
@@ -306,6 +314,7 @@ def _name_scoped(scope: Scope, support=SUPPORT, decider=None, max_failed_share=1
         concurrency=2,
         rngs={c: np.random.default_rng(0) for c in "abc"},
         max_failed_share=max_failed_share,
+        max_decisions=max_decisions,
     )
 
 
@@ -343,6 +352,27 @@ def test_stage_b_completes_picked_candidates_and_can_turn_one_redundant():
     assert result.judgements["c-r1-1"] == Judgement("redundant", covered_by="a-r1-1")
     # Each of the three picked candidates lacked the two texts of one cluster.
     assert result.decisions.stage_b == 6
+
+
+def test_stage_b_completes_the_most_supported_picks_first_within_the_budget():
+    # Cluster c holds three "alpha" texts, so its candidate has the most support.
+    texts = {**SCOPED_TEXTS, "c3": "alpha seven"}
+    scope = _scoped(NEIGHBOURS, texts=texts)
+    # Stage A: three candidates against neighbourhoods of 4, 4 and 5 texts.
+    stage_a = 4 + 4 + 5
+
+    result = _name_scoped(scope, texts=texts, max_decisions=stage_a + 3)
+
+    assert result.decisions.stage_b == 2
+    assert _compared(result, "c-r1-1") == ["a1", "a2", "b1", "b2", "c1", "c2", "c3"]
+    assert result.incomplete == frozenset({"a-r1-1", "b-r1-1"})
+    assert _compared(result, "a-r1-1") == ["a1", "a2", "b1", "b2"]
+
+
+def test_without_a_budget_every_pick_is_complete():
+    result = _name_scoped(_scoped(NEIGHBOURS), max_decisions=None)
+
+    assert result.incomplete == frozenset()
 
 
 def test_texts_in_no_cluster_are_compared_only_with_selected_narratives():

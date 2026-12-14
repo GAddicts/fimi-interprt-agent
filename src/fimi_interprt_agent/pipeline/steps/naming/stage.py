@@ -1,4 +1,4 @@
-"""The naming stage every command shares: form scopes, estimate, name, write."""
+"""The naming stage every command shares: scopes, estimate, name, write, confirm."""
 
 import time
 from collections.abc import Mapping, Sequence
@@ -18,6 +18,7 @@ from fimi_interprt_agent.pipeline.models.writers.base import Writer
 from fimi_interprt_agent.pipeline.steps.naming import loop, report, steps
 from fimi_interprt_agent.pipeline.steps.naming.steps import (
     ClusterFigures,
+    ConfirmFigures,
     Estimate,
     NamingConfig,
     Placements,
@@ -29,8 +30,14 @@ from fimi_interprt_agent.pipeline.steps.naming.steps import (
 )
 from fimi_interprt_agent.pipeline.steps.sampling import families, sets
 from fimi_interprt_agent.pipeline.steps.sampling.sets import SamplingConfig
+from fimi_interprt_agent.pipeline.steps.support import loop as support_loop
+from fimi_interprt_agent.pipeline.steps.support import report as support_report
 from fimi_interprt_agent.pipeline.steps.support import steps as support_steps
-from fimi_interprt_agent.pipeline.steps.support.steps import MessageInfo, SupportConfig
+from fimi_interprt_agent.pipeline.steps.support.steps import (
+    MessageInfo,
+    Pair,
+    SupportConfig,
+)
 
 log = structlog.stdlib.get_logger()
 
@@ -40,13 +47,14 @@ class Prepared:
     """The scopes to name, each cluster's generator and the decisions estimate.
 
     `generators` are the ones that drew the scopes; naming goes on drawing from
-    them.
+    them. `estimates` holds each scope's, in the order of `scopes`.
     """
 
     cluster_ids: tuple[str, ...]
     scopes: tuple[Scope, ...]
     generators: Mapping[str, np.random.Generator]
     estimate: Estimate
+    estimates: tuple[Estimate, ...] = ()
 
 
 @frozen
@@ -130,9 +138,13 @@ def prepare(
         stage_a=sum(e.stage_a for e in estimates),
         stage_b=sum(e.stage_b for e in estimates),
         unclustered=sum(e.unclustered for e in estimates),
+        stage_b_expected=sum(e.stage_b_expected for e in estimates),
+        unclustered_expected=sum(e.unclustered_expected for e in estimates),
     )
     steps.check_estimate(estimate, settings=support)
-    return Prepared(tuple(cluster_ids), tuple(scopes), generators, estimate)
+    return Prepared(
+        tuple(cluster_ids), tuple(scopes), generators, estimate, tuple(estimates)
+    )
 
 
 def name(
@@ -153,6 +165,9 @@ def name(
 ) -> Named:
     """Name every scope and write the tables into `run_dir`.
 
+    Each scope may spend what is left of `support.max_decisions` after the
+    scopes before it, less stage A and the expected figures of those after it.
+
     Raises:
         DecisionsFailedError: More than `max_failed_share` of a stage's decisions
             failed; nothing is written.
@@ -163,11 +178,19 @@ def name(
         "naming_started",
         scopes=len(prepared.scopes),
         stage_a_at_most=estimate.stage_a,
+        stage_b_expected=estimate.stage_b_expected,
         stage_b_at_most=estimate.stage_b,
+        unclustered_expected=estimate.unclustered_expected,
         unclustered_at_most=estimate.unclustered,
     )
-    results = []
-    for scope in prepared.scopes:
+    results: list[ScopeResult] = []
+    for position, scope in enumerate(prepared.scopes):
+        later = prepared.estimates[position + 1 :]
+        spent = sum(
+            r.decisions.stage_a + r.decisions.stage_b + r.decisions.unclustered
+            for r in results
+        )
+        limit = support.max_decisions - spent - sum(e.expected for e in later)
         result = loop.name_scope(
             scope,
             texts,
@@ -181,6 +204,7 @@ def name(
             concurrency=concurrency,
             rngs=prepared.generators,
             max_failed_share=max_failed_share,
+            max_decisions=max(limit, 0),
         )
         log.info(
             "scope_named",
@@ -189,6 +213,7 @@ def name(
             families=len(scope.units),
             unclustered=len(scope.unclustered),
             candidates=len(result.candidates),
+            incomplete=len(result.incomplete),
             decisions=asdict(result.decisions),
         )
         results.append(result)
@@ -202,3 +227,85 @@ def name(
     )
     report.write(results, clusters, summary, run_dir)
     return Named(tuple(results), tuple(clusters), summary)
+
+
+def confirm(
+    run_dir: Path,
+    texts: Mapping[str, str],
+    info: Mapping[str, MessageInfo],
+    *,
+    decider: Decider[Any],
+    support: SupportConfig,
+) -> ConfirmFigures:
+    """Have System 2 confirm the support of a naming run's tables in `run_dir`.
+
+    Every supporting family of a narrative of `confirm_statuses` and
+    `confirm_kinds` is asked about once, on the passage System 1's verdict
+    stands on. The tables gain System 2's verdicts, each narrative's confirmed
+    support and each cluster's coverage on it, and the narratives that fail
+    `is_unconfirmed` go to review. Returns the stage's figures.
+
+    Raises:
+        ConfigError: There are more pairs than `max_confirm_calls`; no call is
+            made and the tables stay as they are.
+    """
+    start_s = time.perf_counter()
+    judged = report.read_judged(run_dir)
+    assignments = run_dir / support_report.ASSIGNMENTS_FILE
+    stated = support_report.read_stated(assignments)
+    asked = {
+        n.id: n
+        for n in judged
+        if n.status in support.confirm_statuses and n.kind in support.confirm_kinds
+    }
+    pairs = [
+        Pair(narrative_id, asked[narrative_id].sentence, rep, passage)
+        for (narrative_id, rep), passage in stated.passages.items()
+        if narrative_id in asked
+    ]
+    support_steps.check_confirm_calls(len(pairs), settings=support)
+    log.info("confirm_started", narratives=len(asked), pairs=len(pairs))
+    confirmations = support_loop.confirm(
+        pairs, texts, decider=decider, concurrency=support.confirm_concurrency
+    )
+    support_report.add_confirmation(assignments, confirmations)
+    confirmed = support_steps.confirmed_figures(confirmations, stated.members)
+    unconfirmed = {
+        i
+        for i, c in confirmed.items()
+        if asked[i].status == "selected"
+        and support_steps.is_unconfirmed(c, settings=support)
+    }
+    report.write_confirmed(run_dir, confirmed, unconfirmed=unconfirmed)
+    judged = report.read_judged(run_dir)
+    cover = steps.confirmed_cover(
+        confirmations,
+        {n.id for n in judged if n.status == "selected"},
+        members=stated.members,
+        cluster_of={m: i.cluster_id for m, i in info.items()},
+    )
+    families, read, messages, members = report.write_confirmed_cover(
+        run_dir, cover, judged
+    )
+    figures = support_steps.summarise_confirm(
+        confirmations,
+        kinds={n.id: n.kind for n in judged},
+        elapsed_s=time.perf_counter() - start_s,
+    )
+    log.info(
+        "confirm_finished",
+        pairs=figures.pairs,
+        confirmed_share=figures.confirmed_share,
+        unconfirmed=len(unconfirmed),
+    )
+    unclustered = cover.get(None)
+    return ConfirmFigures(
+        calls=figures,
+        narratives_asked=len(asked),
+        moved_to_review=len(unconfirmed),
+        family_coverage_confirmed=families / read if read else None,
+        message_coverage_confirmed=messages / members if members else None,
+        unclustered_covered_confirmed=0
+        if unclustered is None
+        else unclustered.families,
+    )

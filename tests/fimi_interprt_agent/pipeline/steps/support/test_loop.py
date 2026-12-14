@@ -147,3 +147,19 @@ def test_listed_pairs_ask_each_message_once_about_all_its_narratives():
         ("n2", "m1", "unrelated"),
         ("n2", "m2", "states"),
     ]
+
+
+def test_confirm_reads_the_stored_passage_of_each_pair_once():
+    # Read whole, both texts would state the narrative; their passages differ.
+    texts = {"r": "nothing here\n\nbread rises", "s": "bread\n\nnothing here"}
+    pairs = [
+        steps.Pair("n", "bread prices", "r", Passage(14, 25)),
+        steps.Pair("n", "bread prices", "s", Passage(7, 19)),
+    ]
+
+    found = loop.confirm(pairs, texts, decider=_decider(), concurrency=2)
+
+    assert [(c.representative_id, c.confirmed) for c in found] == [
+        ("r", True),
+        ("s", False),
+    ]

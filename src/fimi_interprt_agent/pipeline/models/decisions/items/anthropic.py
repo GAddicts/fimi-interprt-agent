@@ -5,7 +5,7 @@ import threading
 from typing import TYPE_CHECKING, Any, Literal
 
 from attrs import define, evolve, field
-from pydantic import Field, PositiveInt, SecretStr
+from pydantic import Field, NonNegativeInt, PositiveInt, SecretStr
 
 from nuikit.errors import ConfigError
 
@@ -41,6 +41,11 @@ class AnthropicDeciderConfig(DeciderConfig):
     )
     max_tokens: PositiveInt = Field(
         default=2048, description="thinking tokens count toward it"
+    )
+    max_retries: NonNegativeInt = Field(
+        default=8,
+        description="rate-limit, overload, server and connection errors are tried "
+        "again this many times, with growing pauses; then the call fails",
     )
     api_key: SecretStr | None = None
 
@@ -172,6 +177,7 @@ class AnthropicDecider(Decider[AnthropicDeciderConfig]):
                         "in .env and select decider=haiku"
                     )
                 self._client = anthropic.Anthropic(
-                    api_key=self.config.api_key.get_secret_value()
+                    api_key=self.config.api_key.get_secret_value(),
+                    max_retries=self.config.max_retries,
                 )
             return self._client
