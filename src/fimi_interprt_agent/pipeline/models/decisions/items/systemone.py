@@ -40,6 +40,13 @@ class SystemoneDeciderConfig(DeciderConfig):
         default=4.0,
         description="pause before the first retry, doubled before each next one",
     )
+    first_question_alone: bool = Field(
+        default=False,
+        description="true: the rest go in a second call once it is answered, so "
+        "the server can reuse the text it read for the first; pays off only if the "
+        "server caches prompt prefixes and puts the text before the questions, "
+        "which is unverified for vLLM 0.35's /v1/systemone",
+    )
 
 
 def request_body(state: str, question: Question, *, model: str) -> dict[str, Any]:
@@ -137,7 +144,7 @@ def _probabilities(raw: object, question: Question) -> dict[str, float]:
 @DeciderFactory.register("systemone")  # Outermost: attrs replaces the class below it.
 @define
 class SystemoneDecider(Decider[SystemoneDeciderConfig]):
-    """Decider that asks a System 1 decision model over HTTP, one question per call."""
+    """Decider that asks a System 1 decision model over HTTP."""
 
     _client: httpx.Client | None = field(init=False, default=None)
     _lock: threading.Lock = field(init=False, factory=threading.Lock)
@@ -148,7 +155,20 @@ class SystemoneDecider(Decider[SystemoneDeciderConfig]):
         return evolve(parse(payload, question), decided_by=self.kind)
 
     def decide_all(self, state: str, questions: Sequence[Question]) -> list[Decision]:
-        """Ask all `questions` in one call; each decision gets a share of its tokens."""
+        """Ask all `questions`; each decision gets a share of its call's tokens.
+
+        One call, or with `first_question_alone` two: the first question, then
+        the rest once it is answered; a failure of either fails them all.
+        """
+        if self.config.first_question_alone and len(questions) > 1:
+            return self._decide_batch(state, questions[:1]) + self._decide_batch(
+                state, questions[1:]
+            )
+        return self._decide_batch(state, questions)
+
+    def _decide_batch(
+        self, state: str, questions: Sequence[Question]
+    ) -> list[Decision]:
         if not questions:
             return []
         payload = self._post(batch_body(state, questions, model=self.config.model))

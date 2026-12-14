@@ -26,6 +26,11 @@ QUESTION = Question(
         "unrelated": "the message neither asserts nor denies the narrative",
     },
 )
+THREE = [
+    QUESTION,
+    Question(name="narrative", instructions="other", answers=QUESTION.answers),
+    QUESTION,
+]
 RECORDED_REQUEST = {
     "model": "baselabs/elephant-1",
     "state": STATE,
@@ -129,9 +134,11 @@ def test_response_without_probabilities_fails():
         systemone.parse(payload, QUESTION)
 
 
-def _decider_answering(handler, pauses=None):
+def _decider_answering(handler, pauses=None, *, first_question_alone=False):
     decider = systemone.SystemoneDecider(
-        systemone.SystemoneDeciderConfig(kind="systemone", model="m")
+        systemone.SystemoneDeciderConfig(
+            kind="systemone", model="m", first_question_alone=first_question_alone
+        )
     )
     # The decider makes its client on first use; a test hands it one over a fake.
     decider._client = httpx.Client(
@@ -246,8 +253,90 @@ def test_decide_all_asks_every_question_in_one_call_keyed_by_position():
 
     decisions = _decider_answering(handler).decide_all(STATE, [QUESTION, second])
 
-    assert len(bodies) == 1
+    assert bodies == [systemone.batch_body(STATE, [QUESTION, second], model="m")]
     assert list(bodies[0]["questions"]) == ["q0", "q1"]
     assert bodies[0]["questions"]["q1"]["instructions"] == "other"
     assert [d.answer for d in decisions] == ["states", "unrelated"]
     assert [(d.input_tokens, d.output_tokens) for d in decisions] == [(3, 1), (2, 1)]
+
+
+def _answering_each_by_its_instructions(bodies):
+    """Return a handler that keeps each body and answers `unrelated` to `other`."""
+
+    def handler(request):
+        body = json.loads(request.content)
+        bodies.append(body)
+        entry = RECORDED_REPLY["answers"]["narrative"]
+        answers = {
+            key: {
+                **entry,
+                "choice": "unrelated" if q["instructions"] == "other" else "states",
+            }
+            for key, q in body["questions"].items()
+        }
+        usage = {"input_tokens": 10 * len(answers), "output_tokens": len(answers)}
+        return httpx.Response(200, json={"answers": answers, "usage": usage})
+
+    return handler
+
+
+def test_first_question_alone_asks_it_then_the_other_two_in_one_call():
+    bodies = []
+    decider = _decider_answering(
+        _answering_each_by_its_instructions(bodies), first_question_alone=True
+    )
+
+    decisions = decider.decide_all(STATE, THREE)
+
+    assert bodies == [
+        systemone.batch_body(STATE, THREE[:1], model="m"),
+        systemone.batch_body(STATE, THREE[1:], model="m"),
+    ]
+    assert [d.answer for d in decisions] == ["states", "unrelated", "states"]
+    assert [(d.input_tokens, d.output_tokens) for d in decisions] == [
+        (10, 1),
+        (10, 1),
+        (10, 1),
+    ]
+
+
+def test_first_question_alone_asks_a_batch_of_one_in_one_call():
+    bodies = []
+    decider = _decider_answering(
+        _answering_each_by_its_instructions(bodies), first_question_alone=True
+    )
+
+    decisions = decider.decide_all(STATE, THREE[:1])
+
+    assert bodies == [systemone.batch_body(STATE, THREE[:1], model="m")]
+    assert [d.answer for d in decisions] == ["states"]
+
+
+def test_first_question_alone_fails_the_batch_when_the_second_call_fails():
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        if len(calls) == 1:
+            return _answering_each_by_its_instructions([])(request)
+        return httpx.Response(400, json=RECORDED_TOO_LONG)
+
+    decider = _decider_answering(handler, first_question_alone=True)
+
+    with pytest.raises(DecisionFailed, match="HTTP 400"):
+        decider.decide_all(STATE, THREE)
+    assert len(calls) == 2
+
+
+def test_first_question_alone_asks_no_more_when_the_first_call_fails():
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(400, json=RECORDED_TOO_LONG)
+
+    decider = _decider_answering(handler, first_question_alone=True)
+
+    with pytest.raises(DecisionFailed, match="HTTP 400"):
+        decider.decide_all(STATE, THREE)
+    assert len(calls) == 1

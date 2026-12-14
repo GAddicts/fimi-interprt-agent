@@ -6,3 +6,4 @@ model: ???
 timeout_s: 30.0
 retries: 4  # further tries of a call that failed on the network (no connection, timeout, dropped connection) or got a 5xx reply; a 4xx reply or a reply off the question is not retried
 retry_pause_s: 4.0  # pause before the first retry, doubled before each next one
+first_question_alone: false  # true: the rest go in a second call once it is answered, so the server can reuse the text it read for the first; pays off only if the server caches prompt prefixes and puts the text before the questions, which is unverified for vLLM 0.35's /v1/systemone

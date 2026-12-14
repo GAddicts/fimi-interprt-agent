@@ -154,7 +154,9 @@ whose word count, phrase list and prompt versions it reuses: `steps.py` builds t
 narrative and its quotes alone and checks a summary's length, attribution, numbers and words that talk about sources; `loop.py` asks again with the reasons; `report.py`
 adds the evidence and summary columns to the narratives. `stage.py` in `placement` and in `naming` runs
 each stage as `place-clusters`, `name-clusters` and `interpret` all call it. `Decider.decide_all` asks several questions about one text; the `systemone` kind sends them
-in one call, which the decision model answers about seven times faster than one call per question.
+in one call, which the decision model answers about seven times faster than one call per question. With
+`first_question_alone` it asks the first question alone and the rest once that is answered, so a server that caches
+prompt prefixes and puts the text before the questions can reuse the text it read, which is unverified; a failure of either call fails the whole batch.
 
 The agent never embeds: the clustering tool supplies the embeddings. An old stored run has none, so
 `scripts/import_stored_run.py` embeds it once, with its own dependencies, and writes it with `evaluation.stored_runs`.
