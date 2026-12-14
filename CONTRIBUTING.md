@@ -44,6 +44,12 @@ flowchart TD
         psteps["pipeline/steps/placement/steps.py<br/>questions, member topics, drop and outcome rules"]:::pure
         ploop["pipeline/steps/placement/loop.py<br/>reads every family with System 1, places clusters, asks System 2 only if set"]:::side
         preport["pipeline/steps/placement/report.py<br/>writes placements, member topics and summary"]:::side
+        esteps["pipeline/steps/evidence/steps.py<br/>sentences, texts and quotes picked, status"]:::pure
+        eloop["pipeline/steps/evidence/loop.py<br/>asks System 1 about each sentence"]:::side
+        ereport["pipeline/steps/evidence/report.py<br/>reads narratives and support, writes evidence"]:::side
+        msteps["pipeline/steps/summary/steps.py<br/>figures, request, checks of a summary"]:::pure
+        mloop["pipeline/steps/summary/loop.py<br/>asks the writer, again while a check fails"]:::side
+        mreport["pipeline/steps/summary/report.py<br/>reads the prompt, writes narratives, trace, figures"]:::side
         cli --> config
         cli --> paths
         config --> decisions
@@ -84,6 +90,15 @@ flowchart TD
         ploop --> asking
         ploop --> passages
         cli --> preport --> psteps
+        config --> esteps
+        cli --> eloop --> esteps --> ssteps
+        eloop --> asking
+        cli --> ereport --> esteps
+        config --> msteps
+        cli --> mloop --> msteps --> esteps
+        msteps --> nsteps
+        mloop --> writers
+        cli --> mreport --> msteps
     end
     nuikit["nuikit<br/>config, configgen, registry, errors,<br/>logging, runs, seeding"]:::kit
     project --> nuikit
@@ -121,7 +136,15 @@ about every family representative of every cluster in one pool of calls and, onl
 cluster below the cutoff, with its on-topic messages (else that cluster is `unsure`), and `report.py` writes
 the placements and one row per member. The `cascade`
 decider kind asks a first decider and passes the question to a second below its cutoff; `Decision.decided_by` records
-the kind that answered. `Decider.decide_all` asks several questions about one text; the `systemone` kind sends them
+the kind that answered. `evidence` splits the same way: `steps.py` splits a passage into
+sentences with their offsets, picks a narrative's supporting texts (one per duplicate family, the surest first,
+distinct sources first) and its quotes (the best sentence of each text from a cutoff, distinct sources first) and
+gives it its status; `loop.py` asks System 1 about each sentence, one call for every narrative that may quote it; and
+`report.py` reads a naming run's narratives and assignments and writes the quotes. `summary` sits above `naming`,
+whose word count, phrase list and prompt versions it reuses: `steps.py` counts the figures, builds the writer's
+request and checks a summary's length, attribution and numbers; `loop.py` asks again with the reasons; `report.py`
+adds the evidence and summary columns to the narratives. `cli/interpret.py` wires placement and naming as their own
+commands do, then both. `Decider.decide_all` asks several questions about one text; the `systemone` kind sends them
 in one call, which the decision model answers about seven times faster than one call per question.
 
 The agent never embeds: the clustering tool supplies the embeddings. An old stored run has none, so
@@ -138,7 +161,7 @@ are not published.
 Dependencies point down: `cli` > `config` > `evaluation` > `pipeline` > `paths`. `evaluation` may import `pipeline`;
 `pipeline` never imports `evaluation` or `cli`. Inside `pipeline`, `steps` > `models | inputs`; inside each group:
 
-- `steps`: `naming | placement` > `support` > `sampling`;
+- `steps`: `summary` > `naming | placement | evidence` > `support` > `sampling`;
 - `models`: `decisions | writers`;
 - `inputs`: `index` > `manifests | taxonomies`;
 - `evaluation`: `comparison` > `stored_runs`.
@@ -169,6 +192,7 @@ configs/                  Hydra YAML; generated files say so in their first line
   name_clusters.yaml      entry config of fimi-interprt-agent-name-clusters
   place_clusters.yaml     entry config of fimi-interprt-agent-place-clusters; picks two deciders, decider@system_one and decider@system_two (built only with placement.ask_system_two)
   match_narratives.yaml   entry config of fimi-interprt-agent-match-narratives; picks System 1 as decider@system_one
+  interpret.yaml          entry config of fimi-interprt-agent-interpret; picks decider@system_one, decider@system_two and the writer
   defaults/<command>.yaml every setting of a command's schema with its default (generated)
   decider/<kind>.yaml     each decider kind with its defaults, selected by decider=<kind> (generated)
   writer/<kind>.yaml      each writer kind with its defaults, selected by writer=<kind> (generated); haiku.yaml is a preset
@@ -190,6 +214,8 @@ src/fimi_interprt_agent/
       support/            assign texts to narratives and select a cover: steps.py decides, loop.py asks System 1, report.py reads and writes tables
       naming/             name clusters: steps.py forms scopes and requests, loop.py proposes, assigns and selects for one scope, report.py writes
       placement/          place clusters: steps.py builds questions and decides, loop.py places one cluster, report.py writes
+      evidence/           quote narratives: steps.py splits sentences and picks, loop.py asks System 1, report.py reads and writes tables
+      summary/            summarise narratives: steps.py counts figures and checks, loop.py asks the writer, report.py writes
   evaluation/             offline checks of the pipeline
     stored_runs/          stored run of the old pipeline: model.py holds the records, loading.py reads the parquet tables, selection.py chooses the messages to export, exporting.py writes them as a manifest
     comparison/           compare readers: questions.py builds items, agreement.py compares, report.py asks and writes
@@ -203,7 +229,8 @@ notebooks/                exploration only, outputs stripped; reference/ for thi
 .claude/                  settings.json enables the plugins; rules/ holds the template's rules
 prompts/                  product content, not Python
   propose.md              system prompt of the proposing step
-  attribution_phrases.txt wordings a narrative must not hold (spec F30): substrings, `re:` regular expressions
+  summarise.md            system prompt of the summary step
+  attribution_phrases.txt wordings a narrative or summary must not hold (spec F30): substrings, `re:` regular expressions
 docs/                     product spec and its HTML page
 runs/ data/               gitignored
 ```
@@ -282,6 +309,10 @@ the `gh` CLI, makes the squash commit the PR title alone.
 - LAY-7: `scripts/convert_old_taxonomy.py` writes the taxonomy `place_clusters.yaml` reads by default into the
   gitignored `data/taxonomies/`, not a committed and pinned file: the taxonomy is the analysts' and its source file
   lies outside this repository, so a new checkout runs the script once.
+
+- LAY-7: `cli/interpret.py` repeats the wiring of placement and naming from `cli/place_clusters.py` and
+  `cli/name_clusters.py` instead of moving it into the package: another branch is changing those steps and commands,
+  and moving it now would conflict with it. Once that branch merges, the shared wiring moves into the package.
 
 A rule this repo can't follow yet goes here, with the reason. A rule that does not apply to it at all also
 goes in `ignore` of the `[tool.conventions]` table in `pyproject.toml`, so the hooks skip it.

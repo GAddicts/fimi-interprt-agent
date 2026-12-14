@@ -22,9 +22,11 @@ from fimi_interprt_agent.pipeline.models.decisions.base import (
     DeciderFactory,
 )
 from fimi_interprt_agent.pipeline.models.writers.base import WriterConfig, WriterFactory
+from fimi_interprt_agent.pipeline.steps.evidence.steps import EvidenceConfig
 from fimi_interprt_agent.pipeline.steps.naming.steps import NamingConfig
 from fimi_interprt_agent.pipeline.steps.placement.steps import PlacementConfig
 from fimi_interprt_agent.pipeline.steps.sampling.sets import SamplingConfig
+from fimi_interprt_agent.pipeline.steps.summary.steps import SummaryConfig
 from fimi_interprt_agent.pipeline.steps.support.steps import (
     AssignConfig,
     SupportConfig,
@@ -180,6 +182,54 @@ class MatchNarrativesConfig(EntryConfig):
         return DeciderFactory.validate(data)
 
 
+class InterpretConfig(EntryConfig):
+    """Entry config of `fimi-interprt-agent-interpret`."""
+
+    manifest: Path
+    root: Path | None = Field(
+        default=None,
+        description="folder the manifest's files must lie in; null: the project root",
+    )
+    taxonomy: Path = Field(description="read only when placement runs")
+    placements_dir: Path | None = Field(
+        default=None,
+        description="a place-clusters or interpret run folder whose placements are "
+        "copied instead of placing again; null: place",
+    )
+    narratives_dir: Path | None = Field(
+        default=None,
+        description="a name-clusters or interpret run folder whose narratives are "
+        "copied; only evidence and summary run; an interpret run's placements are "
+        "copied too unless placements_dir is set; null: place and name",
+    )
+    sampling: SamplingConfig = SamplingConfig()
+    placement: PlacementConfig = PlacementConfig()
+    naming: NamingConfig = NamingConfig()
+    support: SupportConfig = SupportConfig()
+    evidence: EvidenceConfig = EvidenceConfig()
+    summary: SummaryConfig = SummaryConfig()
+    concurrency: PositiveInt = Field(default=32, description="System 1 calls at once")
+    limit_clusters: PositiveInt | None = Field(
+        default=None,
+        description="place and name only the first N clusters by id; null: all",
+    )
+    # Two deciders of one group: `decider@system_one=KIND` selects each.
+    # SerializeAsAny keeps the kind's own fields in the run's config.yaml.
+    system_one: SerializeAsAny[DeciderConfig]
+    system_two: SerializeAsAny[DeciderConfig]
+    writer: SerializeAsAny[WriterConfig]
+
+    @field_validator("system_one", "system_two", mode="before")
+    @classmethod
+    def _decider_by_kind(cls, data: Mapping[str, Any] | KindConfig) -> KindConfig:
+        return DeciderFactory.validate(data)
+
+    @field_validator("writer", mode="before")
+    @classmethod
+    def _writer_by_kind(cls, data: Mapping[str, Any] | KindConfig) -> KindConfig:
+        return WriterFactory.validate(data)
+
+
 GENERATED = (
     ConfigFile("defaults/run.yaml", MainConfig),
     ConfigFile(
@@ -198,5 +248,10 @@ GENERATED = (
     ),
     ConfigFile(
         "defaults/match_narratives.yaml", MatchNarrativesConfig, groups=("system_one",)
+    ),
+    ConfigFile(
+        "defaults/interpret.yaml",
+        InterpretConfig,
+        groups=("system_one", "system_two", "writer"),
     ),
 )

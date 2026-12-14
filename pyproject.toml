@@ -29,6 +29,7 @@ fimi-interprt-agent-sample = "fimi_interprt_agent.cli.sample:main"
 fimi-interprt-agent-name-clusters = "fimi_interprt_agent.cli.name_clusters:main"
 fimi-interprt-agent-place-clusters = "fimi_interprt_agent.cli.place_clusters:main"
 fimi-interprt-agent-match-narratives = "fimi_interprt_agent.cli.match_narratives:main"
+fimi-interprt-agent-interpret = "fimi_interprt_agent.cli.interpret:main"
 
 [dependency-groups]
 dev = [
@@ -146,11 +147,12 @@ layers = [
 exhaustive = true
 
 [[tool.importlinter.contracts]]
-name = "Layers of pipeline.steps: naming and placement above support above sampling"
+name = "Layers of pipeline.steps: summary above naming, placement and evidence, above support"
 type = "layers"
 containers = ["fimi_interprt_agent.pipeline.steps"]
 layers = [
-    "naming | placement",
+    "summary",
+    "naming | placement | evidence",
     "support",
     "sampling",
 ]
