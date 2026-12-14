@@ -176,8 +176,8 @@ then compares the selected ones with the texts in no cluster the same way. A pic
 `narratives.parquet` marks it `complete=false`, and `summary.json` counts the selected ones as `incomplete`.
 
 Below `support.stage_b_sample_share` 1, stage B runs in two passes: every pick is first compared with a sample of its
-texts outside its neighbourhood (`naming/steps.py`'s `split_sample`, drawn with its cluster's generator; a pick with
-at most 20 such texts takes them all), all samples in one pass, then the picks whose sample holds at least
+texts outside its neighbourhood (`naming/steps.py`'s `split_sample`, drawn with its cluster's generator; at least 100
+texts, so a pick with at most 100 such texts takes them all), all samples in one pass, then the picks whose sample holds at least
 `support.stage_b_min_sample_support` supporting families (`find_going_on`) with the rest in a second. Each pass runs within
 the budget as above, so the two together never exceed it. A pick that stops after its sample keeps the support found
 so far, uncounted beyond it: `narratives.parquet` marks it `sampled=true`, `summary.json` counts the selected ones as

@@ -456,15 +456,16 @@ def test_coverage_is_reported_for_each_kind_and_for_all_together():
     assert summary.candidates_by_kind["event"]["selected"] == 1
 
 
-# Clusters a and b are neighbours; z holds 30 texts outside their neighbourhood,
-# so the picks of a and b each have 30 stage B texts and z's pick has 2.
+# Clusters a and b are neighbours; z holds 200 texts outside their neighbourhood,
+# so the picks of a and b each have 200 stage B texts, a tenth of which is below
+# the sample's floor of 100, and z's pick has 2.
 def _wide(z_word: str) -> dict[str, str]:
     return {
         "a1": "alpha one",
         "a2": "alpha two",
         "b1": "beta one",
         "b2": "beta two",
-        **{f"z{k:02}": f"zeta {z_word} {k}" for k in range(30)},
+        **{f"z{k:03}": f"zeta {z_word} {k}" for k in range(200)},
     }
 
 
@@ -488,9 +489,9 @@ def test_by_default_every_pick_is_compared_with_its_whole_topic():
 
     result = _name_wide(texts)
 
-    assert len(_compared(result, "b-r1-1")) == 34
+    assert len(_compared(result, "b-r1-1")) == 204
     assert result.sampled == frozenset()
-    assert result.decisions.stage_b == 30 + 30 + 2
+    assert result.decisions.stage_b == 200 + 200 + 2
 
 
 def test_a_pick_its_sample_does_not_state_is_marked_sampled_and_asked_no_more():
@@ -498,10 +499,10 @@ def test_a_pick_its_sample_does_not_state_is_marked_sampled_and_asked_no_more():
 
     result = _name_wide(texts, support=TENTH)
 
-    # Stage A read b's four neighbourhood texts, the sample three of z's 30.
-    assert len(_compared(result, "b-r1-1")) == 4 + 3
+    # Stage A read b's four neighbourhood texts, the sample 100 of z's 200.
+    assert len(_compared(result, "b-r1-1")) == 4 + 100
     assert result.sampled == frozenset({"a-r1-1", "b-r1-1"})
-    assert result.decisions.stage_b == 3 + 3 + 2
+    assert result.decisions.stage_b == 100 + 100 + 2
     assert result.assignments == _name_wide(texts, support=TENTH).assignments
 
 
@@ -512,17 +513,19 @@ def test_a_pick_its_sample_states_gets_the_support_it_gets_without_the_rule():
     sampled = _name_wide(texts, support=TENTH)
 
     assert sampled.figures["a-r1-1"] == whole.figures["a-r1-1"]
-    assert sampled.figures["a-r1-1"].families == 32
+    assert sampled.figures["a-r1-1"].families == 202
     assert sampled.sampled == frozenset({"b-r1-1"})
 
 
 def test_the_budget_bounds_the_sample_and_the_rest_together():
     texts = _wide("alpha")
-    # Stage A: a and b against 4 texts each, z against its 30 and b's 2.
-    stage_a = 4 + 4 + 32
+    # Stage A: a and b against 4 texts each, z against its 200 and b's 2. The
+    # samples then take 100 + 100 + 2, which leaves too little for a's rest.
+    stage_a = 4 + 4 + 202
+    budget = stage_a + 210
 
-    result = _name_wide(texts, support=TENTH, max_decisions=stage_a + 10)
+    result = _name_wide(texts, support=TENTH, max_decisions=budget)
 
-    assert result.decisions.stage_a + result.decisions.stage_b <= stage_a + 10
+    assert result.decisions.stage_a + result.decisions.stage_b <= budget
     assert result.incomplete == frozenset({"a-r1-1"})
     assert result.sampled == frozenset({"b-r1-1"})

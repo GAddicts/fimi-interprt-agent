@@ -372,9 +372,16 @@ def _units(n: int) -> list[Unit]:
 
 @pytest.mark.parametrize(
     ("count", "share", "size"),
-    [(100, 0.1, 10), (101, 0.1, 11), (21, 0.1, 3), (20, 0.1, 20), (100, 1.0, 100)],
+    [
+        (2000, 0.1, 200),
+        (2001, 0.1, 201),
+        (200, 0.1, 100),
+        (101, 0.1, 100),
+        (100, 0.1, 100),
+        (5000, 1.0, 5000),
+    ],
 )
-def test_the_sample_is_the_share_rounded_up_or_all_texts_when_few(count, share, size):
+def test_the_sample_is_the_share_rounded_up_but_at_least_100_texts(count, share, size):
     settings = SupportConfig(stage_b_sample_share=share)
 
     assert steps.count_sample(count, settings=settings) == size
@@ -382,14 +389,14 @@ def test_the_sample_is_the_share_rounded_up_or_all_texts_when_few(count, share, 
 
 def test_the_same_seed_draws_the_same_sample_and_the_rest_is_what_it_left():
     settings = SupportConfig(stage_b_sample_share=0.1)
-    units = _units(50)
+    units = _units(150)
 
     first = steps.split_sample(units, settings=settings, rng=np.random.default_rng(3))
     again = steps.split_sample(units, settings=settings, rng=np.random.default_rng(3))
 
     sample, rest = first
     assert first == again
-    assert len(sample) == 5
+    assert len(sample) == 100
     assert sorted(sample + rest, key=units.index) == units
 
 
@@ -397,9 +404,9 @@ def test_a_small_candidate_is_asked_in_full_without_drawing():
     rng = np.random.default_rng(3)
     settings = SupportConfig(stage_b_sample_share=0.1)
 
-    found = steps.split_sample(_units(20), settings=settings, rng=rng)
+    found = steps.split_sample(_units(100), settings=settings, rng=rng)
 
-    assert found == (_units(20), [])
+    assert found == (_units(100), [])
     assert rng.random() == np.random.default_rng(3).random()
 
 

@@ -141,9 +141,9 @@ class SupportConfig(AssignConfig):
         le=1,
         description="provisional; below 1, a picked candidate is first compared "
         "with this share of its topic's texts outside its neighbourhood, drawn at "
-        "random, and with the rest only as stage_b_min_sample_support says; with "
-        "at most 20 such texts, all at once; the max_decisions estimate still "
-        "counts all of them",
+        "random but at least 100 of them, and with the rest only as "
+        "stage_b_min_sample_support says; with at most 100 such texts, all at "
+        "once; the max_decisions estimate still counts all of them",
     )
     stage_b_min_sample_support: PositiveInt = Field(
         default=2,
