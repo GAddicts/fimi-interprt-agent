@@ -26,9 +26,10 @@ sampling:
   far_high_quantile: 0.9  # upper edge of the far band, a quantile of the same similarities
 
 placement:
-  messages_per_cluster: 12  # from its reading set, else its first members; System 1 reads each alone, System 2 all at once
+  messages_per_cluster: 12  # caps the texts the noise and subtopic questions read (the reading set, else first members; System 1 each alone, System 2 all at once) and the on-topic family representatives System 2's topic question reads; System 1's topic question reads every family
   cutoff: 0.5  # System 1's topic stands from this lead (top topic's mean probability minus the runner-up's, over the topics' summed means), its subtopic from this confidence (0: uniform, 1: certain); below, System 2 is asked
-  min_on_topic_share: 0.1  # provisional; a cluster with a smaller share of messages whose own top answer is a topic is a drop candidate: System 2 is asked whatever the lead, with other offered, and dropping it takes System 2 answering other; no other cluster is dropped
+  min_on_topic_texts: 5  # provisional; a cluster with fewer duplicate families whose representative's own top answer is a topic is dropped
+  with_examples: true  # true: a topic's answer in the topic questions gives its examples after its definition
 
-concurrency: 8  # System 1 calls at once
+concurrency: 32  # System 1 calls at once
 limit_clusters: null  # place only the first N clusters by id; null: all

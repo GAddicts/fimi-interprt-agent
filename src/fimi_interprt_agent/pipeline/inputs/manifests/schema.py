@@ -13,12 +13,19 @@ class _Part(BaseModel):
 
 
 class MessagesPart(_Part):
-    """The messages table; `cluster_column` is null for a message in no cluster."""
+    """The messages table; `cluster_column` is null for a message in no cluster.
+
+    `source_column`, `time_column` and `url_column` name the columns with a
+    message's channel, posting time and link; None when the table has none.
+    """
 
     path: Path
     id_column: str
     text_column: str
     cluster_column: str
+    source_column: str | None = None
+    time_column: str | None = None
+    url_column: str | None = None
 
 
 class ClustersPart(_Part):

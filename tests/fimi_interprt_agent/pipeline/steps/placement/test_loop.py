@@ -1,4 +1,4 @@
-"""System 2 is asked below the lead cutoff or on a drop candidate; only it drops."""
+"""System 1 reads each family once; System 2 answers a small lead; a count drops."""
 
 import threading
 from collections import Counter
@@ -21,6 +21,7 @@ from fimi_interprt_agent.pipeline.models.decisions.base import (
 )
 from fimi_interprt_agent.pipeline.steps.placement import loop
 from fimi_interprt_agent.pipeline.steps.placement.steps import PlacementConfig
+from fimi_interprt_agent.pipeline.steps.sampling.families import Family
 
 TAXONOMY = Taxonomy(
     topics=(
@@ -37,30 +38,34 @@ TAXONOMY = Taxonomy(
     ),
     noise=(NoiseCategory(id="sports", definition="match reports"),),
 )
-TEXTS = ["m1", "m2", "m3"]
+SETTINGS = PlacementConfig(messages_per_cluster=2, cutoff=0.5, min_on_topic_texts=2)
 
 
 @define
 class AnsweringDecider(Decider[DeciderConfig]):
     """Decider that gives, per question name, one answer with probability `top`.
 
-    A question missing from `answers` fails; calls are counted and the last
-    question asked is kept, per question name.
+    `by_text` overrides the answer for a text; a question missing from `answers`
+    fails. Calls are counted per question name, and the texts and the last question
+    asked are kept.
     """
 
     answers: Mapping[str, str] = field(factory=dict)
+    by_text: Mapping[str, str] = field(factory=dict)
     top: float = 1.0
     calls: Counter[str] = field(factory=Counter, init=False)
+    states: list[str] = field(factory=list, init=False)
     asked: dict[str, Question] = field(factory=dict, init=False)
     _lock: threading.Lock = field(factory=threading.Lock, init=False)
 
     def decide(self, state: str, question: Question) -> Decision:
         with self._lock:
             self.calls[question.name] += 1
+            self.states.append(state)
             self.asked[question.name] = question
         if question.name not in self.answers:
             raise DecisionFailed("no answer scripted")
-        answer = self.answers[question.name]
+        answer = self.by_text.get(state, self.answers[question.name])
         rest = (1 - self.top) / (len(question.answers) - 1)
         probabilities = {
             name: self.top if name == answer else rest for name in question.answers
@@ -68,22 +73,57 @@ class AnsweringDecider(Decider[DeciderConfig]):
         return Decision(answer, probabilities, 0.0, 2, 1, decided_by=self.config.kind)
 
 
-def _decider(kind: str, top: float = 1.0, **answers: str) -> AnsweringDecider:
-    return AnsweringDecider(DeciderConfig(kind=kind), answers=answers, top=top)
+def _decider(kind: str, top: float = 1.0, by_text=None, **answers: str):
+    return AnsweringDecider(
+        DeciderConfig(kind=kind), answers=answers, by_text=by_text or {}, top=top
+    )
 
 
-def _place(system_one, system_two, *, texts=TEXTS):
+FAMILIES = {"c": (Family("m1", ("m1", "m2")), Family("m3", ("m3",)))}
+TEXTS = {"m1": "t1", "m2": "t2", "m3": "t3", "m4": "t4"}
+
+
+def _place(system_one, system_two, *, families=FAMILIES):
+    reading = loop.read_members(
+        families,
+        TEXTS,
+        taxonomy=TAXONOMY,
+        system_one=system_one,
+        with_examples=True,
+        concurrency=2,
+    )["c"]
     return loop.place_cluster(
         "c",
-        texts,
+        reading,
+        sample=["t1", "t3", "t2"],
+        texts=TEXTS,
         taxonomy=TAXONOMY,
         system_one=system_one,
         system_two=system_two,
-        settings=PlacementConfig(
-            messages_per_cluster=2, cutoff=0.5, min_on_topic_share=0.1
-        ),
+        settings=SETTINGS,
         concurrency=2,
     )
+
+
+def test_only_representatives_are_asked_and_members_share_their_verdict():
+    one = _decider("one", topic="esc", by_text={"t3": "other"})
+
+    reading = loop.read_members(
+        FAMILIES,
+        TEXTS,
+        taxonomy=TAXONOMY,
+        system_one=one,
+        with_examples=True,
+        concurrency=2,
+    )["c"]
+
+    assert sorted(one.states) == ["t1", "t3"]
+    assert [(m.message_id, m.topic, m.on_topic) for m in reading.messages] == [
+        ("m1", "esc", True),
+        ("m2", "esc", True),
+        ("m3", "mob", False),
+    ]
+    assert (reading.calls, reading.input_tokens) == (2, 4)
 
 
 def test_topic_with_lead_above_cutoff_is_placed_without_system_two():
@@ -96,23 +136,24 @@ def test_topic_with_lead_above_cutoff_is_placed_without_system_two():
         "esc",
         "system_one",
     )
-    assert (placement.lead, placement.on_topic_share, placement.drop_candidate) == (
+    assert (placement.lead, placement.on_topic_count, two.calls.total()) == (
         1.0,
-        1.0,
-        False,
-    )
-    assert (placement.messages, placement.system_one_calls, two.calls.total()) == (
-        2,
         2,
         0,
     )
+    assert (placement.members_read, placement.families, placement.messages) == (
+        3,
+        2,
+        2,
+    )
 
 
-def test_small_lead_goes_to_system_two_without_other_and_its_topic_stands():
-    one = _decider("one", top=0.4, topic="esc")
+def test_small_lead_asks_system_two_among_leading_topics_with_on_topic_texts():
+    one = _decider("one", top=0.4, topic="esc", by_text={"t3": "other"})
     two = _decider("two", topic="mob", subtopic="law")
+    families = {"c": (*FAMILIES["c"], Family("m4", ("m4",)))}
 
-    placement = _place(one, two)
+    placement = _place(one, two, families=families)
 
     assert (placement.outcome, placement.topic, placement.subtopic) == (
         "placed",
@@ -120,43 +161,30 @@ def test_small_lead_goes_to_system_two_without_other_and_its_topic_stands():
         "law",
     )
     assert list(two.asked["topic"].answers) == ["mob", "esc"]
+    assert "t3" not in two.states[0]
+    assert ("t1" in two.states[0], "t4" in two.states[0]) == (True, True)
     assert (placement.system_one_topic, placement.system_two_topic) == ("esc", "mob")
-    assert (placement.system_two_calls, placement.answered_by) == (2, "system_two")
 
 
-def test_drop_candidate_confirmed_by_system_two_names_the_noise_category():
-    one = _decider("one", topic="other", noise="sports")
-    two = _decider("two", topic="other")
+def test_too_few_on_topic_families_drop_the_cluster_without_system_two():
+    one = _decider("one", topic="esc", noise="sports", by_text={"t3": "other"})
+    two = _decider("two", topic="esc")
 
-    placement = _place(one, two)
+    placement = _place(one, two, families={"c": FAMILIES["c"]})
 
     assert (placement.outcome, placement.noise_category, placement.topic) == (
         "noise_category",
         "sports",
         None,
     )
-    assert (placement.drop_candidate, placement.on_topic_share) == (True, 0.0)
-    assert list(two.asked["topic"].answers) == ["mob", "esc", "other"]
+    assert (placement.on_topic_count, placement.system_one_topic) == (1, "esc")
+    assert two.calls.total() == 0
 
 
-def test_drop_candidate_rejected_by_system_two_is_placed_in_its_topic():
-    one = _decider("one", topic="other")
-    two = _decider("two", topic="esc")
-
-    placement = _place(one, two)
-
-    assert (placement.outcome, placement.topic, placement.drop_candidate) == (
-        "placed",
-        "esc",
-        True,
-    )
-
-
-def test_drop_with_none_leading_the_noise_question_is_other():
+def test_dropped_cluster_with_none_leading_the_noise_question_is_other():
     one = _decider("one", topic="other", noise="none")
-    two = _decider("two", topic="other")
 
-    assert _place(one, two).outcome == "other"
+    assert _place(one, _decider("two")).outcome == "other"
 
 
 def test_system_two_failing_keeps_system_one_topic_as_unsure():
@@ -168,18 +196,6 @@ def test_system_two_failing_keeps_system_one_topic_as_unsure():
         "unsure",
         "esc",
         1,
-    )
-
-
-def test_cluster_without_texts_is_unsure_and_asks_nobody():
-    one, two = _decider("one", topic="esc"), _decider("two")
-
-    placement = _place(one, two, texts=[])
-
-    assert (placement.outcome, one.calls.total(), two.calls.total()) == (
-        "unsure",
-        0,
-        0,
     )
 
 

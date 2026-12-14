@@ -14,7 +14,9 @@ and writes into the output folder:
 
 - `messages.parquet`: `id`, `text` and `cluster_id`, one row per embedded message;
   `cluster_id` is null for noise (HDBSCAN's label -1) and for a message the
-  clustering step did not see;
+  clustering step did not see; and `source`, `time` and `url`, copied from the
+  messages file's columns `--source-column`, `--time-column` and `--url-column`
+  when it has them, and named in the manifest;
 - `clusters.parquet`: `id` as a string, `size`, and `top_words` when a step added
   them;
 - `embeddings.npz`: `ids` and float32 `vectors`, the embedding step's original
@@ -29,7 +31,8 @@ replaces the output whole.
 
 Run it with
 `env -u VIRTUAL_ENV uv run python scripts/convert_topikit_run.py RUN_DIR OUTPUT_DIR
-[--messages FILE] [--id-column id] [--run-id ID]`; relative paths are taken from
+[--messages FILE] [--id-column id] [--run-id ID] [--source-column source]
+[--time-column datetime] [--url-column url]`; relative paths are taken from
 the repository root.
 """
 
@@ -63,12 +66,17 @@ type Record = dict[str, Any]
 
 @frozen
 class Messages:
-    """The embedded messages in file order, with their cluster and vector row."""
+    """The embedded messages in file order, with their cluster and vector row.
+
+    `optional` maps `source`, `time` and `url`, those the messages file has, to
+    their values.
+    """
 
     ids: list[str]
     texts: list[str]
     cluster_ids: list[str | None]
     vector_rows: list[int]
+    optional: dict[str, pa.ChunkedArray]
 
 
 def main() -> None:
@@ -105,6 +113,11 @@ def main() -> None:
         embedding_link=f"{embeddings_record['name']}:embeddings",
         cluster_link=f"{clusters_record['name']}:clusters",
         id_column=args.id_column,
+        optional_columns={
+            "source": args.source_column,
+            "time": args.time_column,
+            "url": args.url_column,
+        },
     )
     vectors = _vectors(embeddings_record, working_dir, run_dir, messages.vector_rows)
     clusters = _clusters_table(
@@ -117,6 +130,7 @@ def main() -> None:
             "id": pa.array(messages.ids, pa.string()),
             "text": pa.array(messages.texts, pa.string()),
             "cluster_id": pa.array(messages.cluster_ids, pa.string()),
+            **messages.optional,
         }
     )
     _write_parquet(messages_table, output_dir / "messages.parquet")
@@ -127,6 +141,7 @@ def main() -> None:
         run_id=args.run_id or working_dir.name,
         model=embedding_step["model_name"],
         revision=revision,
+        optional=tuple(messages.optional),
     )
 
     n_clustered = sum(cluster is not None for cluster in messages.cluster_ids)
@@ -153,6 +168,9 @@ def _parse_args() -> argparse.Namespace:
         help="run_id of the manifest; default: the run name, the last part of the "
         "working directory the checkpoint records",
     )
+    parser.add_argument("--source-column", default="source")
+    parser.add_argument("--time-column", default="datetime")
+    parser.add_argument("--url-column", default="url")
     return parser.parse_args()
 
 
@@ -164,10 +182,13 @@ def _read_messages(
     embedding_link: str,
     cluster_link: str,
     id_column: str,
+    optional_columns: dict[str, str],
 ) -> Messages:
     """Read the rows the embedding step saw, matched through the link columns.
 
     A row outside the clustering step's table, or labelled noise, gets no cluster.
+    `optional_columns` maps `source`, `time` and `url` to their columns in the
+    file; one the file lacks is left out.
     """
     if Path(clustered["path"]) != Path(embedded["path"]):
         raise SystemExit(
@@ -175,8 +196,19 @@ def _read_messages(
             "step; this script handles one messages file"
         )
     text_column = embedded["text_column"]
+    present = set(pq.read_schema(path).names)
+    optional = {
+        name: column for name, column in optional_columns.items() if column in present
+    }
     table = pq.read_table(
-        path, columns=[id_column, text_column, embedding_link, cluster_link]
+        path,
+        columns=[
+            id_column,
+            text_column,
+            embedding_link,
+            cluster_link,
+            *optional.values(),
+        ],
     )
     clustered_rows = set(_rows(clustered, table.num_rows))
     ids = table[id_column].to_pylist()
@@ -184,8 +216,17 @@ def _read_messages(
     embedding_links: list[Record | None] = table[embedding_link].to_pylist()
     cluster_links: list[Record | None] = table[cluster_link].to_pylist()
 
-    messages = Messages(ids=[], texts=[], cluster_ids=[], vector_rows=[])
-    for row in _rows(embedded, table.num_rows):
+    embedded_rows = _rows(embedded, table.num_rows)
+    messages = Messages(
+        ids=[],
+        texts=[],
+        cluster_ids=[],
+        vector_rows=[],
+        optional={
+            name: table[column].take(embedded_rows) for name, column in optional.items()
+        },
+    )
+    for row in embedded_rows:
         link = embedding_links[row]
         if link is None or link.get("id") is None:
             raise SystemExit(f"message row {row} has no link in {embedding_link}")
@@ -203,7 +244,12 @@ def _read_messages(
 
 
 def _write_manifest(
-    output_dir: Path, *, run_id: str, model: str, revision: str
+    output_dir: Path,
+    *,
+    run_id: str,
+    model: str,
+    revision: str,
+    optional: tuple[str, ...],
 ) -> Path:
     manifest = Manifest(
         version=1,
@@ -213,6 +259,9 @@ def _write_manifest(
             id_column="id",
             text_column="text",
             cluster_column="cluster_id",
+            source_column="source" if "source" in optional else None,
+            time_column="time" if "time" in optional else None,
+            url_column="url" if "url" in optional else None,
         ),
         clusters=ClustersPart(path=output_dir / "clusters.parquet", id_column="id"),
         embeddings=EmbeddingsPart(

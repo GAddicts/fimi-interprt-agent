@@ -1,4 +1,4 @@
-"""`place-clusters` places every cluster of a manifest with the free default kinds."""
+"""`place-clusters` places every cluster of a manifest and reads all its members."""
 
 import json
 
@@ -73,6 +73,7 @@ def test_place_clusters_writes_one_row_per_cluster_and_a_summary(
                 "system_one.answer=esc",
                 "system_two.answer=other",
                 "placement.messages_per_cluster=4",
+                "placement.min_on_topic_texts=1",
                 "sampling.min_families=2",
                 "sampling.three_sets_min=10",
                 "sampling.held_back_min=2",
@@ -93,4 +94,10 @@ def test_place_clusters_writes_one_row_per_cluster_and_a_summary(
     assert [r["messages"] for r in rows] == [4, 1]
     summary = json.loads((run_dir / "summary.json").read_text("utf-8"))
     assert (summary["clusters"]["placed"], summary["system_one_only_share"]) == (2, 1)
-    assert "2 clusters: 2 placed" in capsys.readouterr().out
+    topics = pq.read_table(run_dir / "message_topics.parquet").to_pylist()
+    assert (len(topics), all(t["on_topic"] for t in topics)) == (13, True)
+    out = capsys.readouterr().out
+    assert ("2 clusters: 2 placed" in out, "decisions per second" in out) == (
+        True,
+        True,
+    )

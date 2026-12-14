@@ -1,4 +1,4 @@
-"""Placement questions, the aggregate of a cluster's answers, and its outcome rules."""
+"""Placement questions, the topics of a cluster's messages, and its outcome rules."""
 
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -10,16 +10,17 @@ from pydantic import Field, PositiveInt
 from nuikit.config import Schema
 
 from fimi_interprt_agent.pipeline.inputs.taxonomies.schema import Taxonomy, Topic
+from fimi_interprt_agent.pipeline.models.decisions.asking import Answer, Status
 from fimi_interprt_agent.pipeline.models.decisions.base import (
     Decision,
     Question,
     confidence_of,
 )
+from fimi_interprt_agent.pipeline.steps.sampling.families import Family
 
 OTHER = "other"
 _NONE = "none"
-# System 2 chooses among this many of System 1's leading topics when the cluster
-# is not a drop candidate.
+# System 2 chooses among this many of System 1's leading topics.
 _LEADING_TOPICS = 3
 
 type Outcome = Literal["placed", "noise_category", "other", "unsure"]
@@ -33,8 +34,10 @@ class PlacementConfig(Schema):
 
     messages_per_cluster: PositiveInt = Field(
         default=12,
-        description="from its reading set, else its first members; System 1 reads "
-        "each alone, System 2 all at once",
+        description="caps the texts the noise and subtopic questions read (the "
+        "reading set, else first members; System 1 each alone, System 2 all at "
+        "once) and the on-topic family representatives System 2's topic question "
+        "reads; System 1's topic question reads every family",
     )
     cutoff: float = Field(
         default=0.5,
@@ -45,15 +48,46 @@ class PlacementConfig(Schema):
         "subtopic from this confidence (0: uniform, 1: certain); below, System 2 "
         "is asked",
     )
-    min_on_topic_share: float = Field(
-        default=0.1,
-        ge=0,
-        le=1,
-        description="provisional; a cluster with a smaller share of messages whose "
-        "own top answer is a topic is a drop candidate: System 2 is asked whatever "
-        "the lead, with other offered, and dropping it takes System 2 answering "
-        "other; no other cluster is dropped",
+    min_on_topic_texts: PositiveInt = Field(
+        default=5,
+        description="provisional; a cluster with fewer duplicate families whose "
+        "representative's own top answer is a topic is dropped",
     )
+    with_examples: bool = Field(
+        default=True,
+        description="true: a topic's answer in the topic questions gives its "
+        "examples after its definition",
+    )
+
+
+@frozen
+class MessageTopic:
+    """System 1's topic answer for one member, given by its family's representative.
+
+    `status` is the representative's; `probabilities` is None unless it was
+    answered. `topic` is the topic with the largest probability, `other` left out;
+    `on_topic` tells whether the largest answer of all is a topic.
+    """
+
+    cluster_id: str
+    message_id: str
+    representative_id: str
+    status: Status
+    probabilities: Mapping[str, float] | None
+    topic: str | None
+    on_topic: bool
+
+    @property
+    def topic_probability(self) -> float | None:
+        """Return the probability of `topic`; None without an answer."""
+        if self.probabilities is None or self.topic is None:
+            return None
+        return self.probabilities[self.topic]
+
+    @property
+    def other_probability(self) -> float | None:
+        """Return the probability of `other`; None without an answer."""
+        return None if self.probabilities is None else self.probabilities[OTHER]
 
 
 @frozen
@@ -74,19 +108,21 @@ class Aggregate:
 
 @frozen
 class TopicChoice:
-    """System 1's topic for a cluster, from its messages' answers to the topic question.
+    """System 1's topic for a cluster, from the topic answers of all its members.
 
-    `topic` has the largest mean probability among the topics, `other` left out;
-    `lead` is its mean minus the runner-up topic's, over the topics' summed means.
-    `share` is the share of the `answered` messages whose own top answer is
-    `topic`, `on_topic_share` the share whose own top answer is any topic.
-    `leading` lists the topics by mean, largest first.
+    `topic` has the largest mean probability among the topics over the `answered`
+    members, `other` left out; `lead` is its mean minus the runner-up topic's, over
+    the topics' summed means. `share` is the share of those members whose own top
+    answer is `topic`, `on_topic_share` the share whose own top answer is any
+    topic. `on_topic_count` counts the distinct families whose representative is
+    on a topic. `leading` lists the topics by mean, largest first.
     """
 
     topic: str
     lead: float
     share: float
     on_topic_share: float
+    on_topic_count: int
     leading: tuple[str, ...]
     answered: int
 
@@ -98,9 +134,11 @@ class Placement:
     `confidence`, `share` and `answered_by` describe the last question asked:
     the subtopic's, else the noise category's, else the topic's, whose confidence
     is System 1's lead. `share` is None when System 2 answered it.
-    `system_one_topic`, `lead`, `on_topic_share` and `drop_candidate` keep System
+    `system_one_topic`, `lead`, `on_topic_share` and `on_topic_count` keep System
     1's topic choice, None without one; `system_two_topic` is System 2's answer
-    to the topic question, None when it was not asked or gave none.
+    to the topic question, None when it was not asked or gave none. `messages` is
+    the number of sampled messages the noise and subtopic questions read;
+    `members_read` the members whose family System 1 answered.
     """
 
     cluster_id: str
@@ -114,8 +152,10 @@ class Placement:
     system_one_topic: str | None
     lead: float | None
     on_topic_share: float | None
-    drop_candidate: bool
+    on_topic_count: int | None
     system_two_topic: str | None
+    members_read: int
+    families: int
     messages: int
     system_one_calls: int
     system_two_calls: int
@@ -131,13 +171,22 @@ class Summary:
     """A run's figures: clusters by outcome and by topic, and what the calls cost.
 
     `system_one_only_share` is the share of clusters placed or dropped with no
-    System 2 call; None for a run without clusters.
+    System 2 call; None for a run without clusters. `on_topic_share` is the share
+    of answered member messages that are on a topic, None without one;
+    `on_topic_messages` counts those messages per topic. `decisions_per_s` is the
+    number of families System 1 read per second of reading them, None when no
+    time passed.
     """
 
     clusters: Mapping[str, int]
     topics: Mapping[str, int]
     system_one_only_share: float | None
-    drop_candidates: int
+    on_topic_share: float | None
+    on_topic_messages: Mapping[str, int]
+    members_read: int
+    families: int
+    read_elapsed_s: float
+    decisions_per_s: float | None
     system_one_calls: int
     system_two_calls: int
     input_tokens: int
@@ -154,9 +203,18 @@ def _other_answer(taxonomy: Taxonomy, *, fits: str) -> str:
     return other
 
 
-def topic_question(taxonomy: Taxonomy) -> Question:
+def _topic_answer(topic: Topic, *, with_examples: bool) -> str:
+    if with_examples and topic.examples:
+        return f"{topic.definition}\n{topic.examples}"
+    return topic.definition
+
+
+def topic_question(taxonomy: Taxonomy, *, with_examples: bool) -> Question:
     """Return the question which topic a message belongs to, or `other`."""
-    answers = {topic.id: topic.definition for topic in taxonomy.topics}
+    answers = {
+        topic.id: _topic_answer(topic, with_examples=with_examples)
+        for topic in taxonomy.topics
+    }
     answers[OTHER] = _other_answer(taxonomy, fits="the message fits")
     return Question(
         name="topic",
@@ -170,20 +228,21 @@ def cluster_request(
     taxonomy: Taxonomy,
     *,
     topics: Sequence[str],
-    drop_candidate: bool,
+    with_examples: bool,
 ) -> tuple[str, Question]:
     """Return System 2's state and question: which topic the cluster's messages carry.
 
-    `topics` are the ids offered, in the taxonomy's order; `other` is offered only
-    for a drop candidate.
+    `topics` are the ids offered, in the taxonomy's order.
     """
-    answers = {t.id: t.definition for t in taxonomy.topics if t.id in topics}
-    if drop_candidate:
-        answers[OTHER] = _other_answer(taxonomy, fits="the messages as a whole carry")
+    answers = {
+        t.id: _topic_answer(t, with_examples=with_examples)
+        for t in taxonomy.topics
+        if t.id in topics
+    }
     instructions = (
-        "The texts above are messages from one cluster of similar messages. Many may "
-        "be plain reports that carry no framing. Choose the topic whose framing the "
-        "cluster's messages carry, judged over the whole set, not message by message."
+        "The texts above are on-topic messages from one cluster of similar messages. "
+        "Choose the topic whose framing the cluster's messages carry, judged over "
+        "the whole set, not message by message."
     )
     return join(texts), Question(
         name="topic", instructions=instructions, answers=answers
@@ -247,19 +306,60 @@ def aggregate(decisions: Sequence[Decision], question: Question) -> Aggregate | 
     )
 
 
+def message_topics(
+    cluster_id: str,
+    families: Sequence[Family],
+    *,
+    answers: Mapping[str, Answer],
+    taxonomy: Taxonomy,
+) -> tuple[MessageTopic, ...]:
+    """Return one row per member, each with its family representative's answer.
+
+    `answers` maps each representative's id to System 1's answer to the topic
+    question. Ties go to the topic listed first in the taxonomy, and to a topic
+    over `other`.
+    """
+    ids = [t.id for t in taxonomy.topics]
+    rows = []
+    for family in families:
+        answer = answers[family.representative]
+        decision = answer.decision
+        topic = None
+        on_topic = False
+        if decision is not None:
+            p = decision.probabilities
+            topic = max(ids, key=lambda i: p[i])
+            on_topic = p[topic] >= p[OTHER]
+        rows.extend(
+            MessageTopic(
+                cluster_id=cluster_id,
+                message_id=member,
+                representative_id=family.representative,
+                status=answer.status,
+                probabilities=None if decision is None else decision.probabilities,
+                topic=topic,
+                on_topic=on_topic,
+            )
+            for member in family.members
+        )
+    return tuple(rows)
+
+
 def choose_topic(
-    decisions: Sequence[Decision], taxonomy: Taxonomy
+    messages: Sequence[MessageTopic], taxonomy: Taxonomy
 ) -> TopicChoice | None:
-    """Return System 1's topic from its answers to the topic question; None if none.
+    """Return System 1's topic from its members' answers; None if none answered.
 
     The lead is 1 for a taxonomy of one topic and 0 when the topics' means sum to
     0. Ties go to the topic listed first in the taxonomy.
     """
-    if not decisions:
+    answered = [m for m in messages if m.probabilities is not None]
+    if not answered:
         return None
     ids = [t.id for t in taxonomy.topics]
     means = {
-        i: sum(d.probabilities[i] for d in decisions) / len(decisions) for i in ids
+        i: sum(m.probabilities[i] for m in answered if m.probabilities) / len(answered)
+        for i in ids
     }
     leading = tuple(sorted(ids, key=lambda i: -means[i]))
     total = sum(means.values())
@@ -269,37 +369,43 @@ def choose_topic(
         lead = 0.0
     else:
         lead = (means[leading[0]] - means[leading[1]]) / total
-    tops = [
-        max(d.probabilities, key=lambda name: d.probabilities[name]) for d in decisions
-    ]
+    on_topic = [m for m in answered if m.on_topic]
     return TopicChoice(
         topic=leading[0],
         lead=lead,
-        share=tops.count(leading[0]) / len(decisions),
-        on_topic_share=sum(1 for top in tops if top in means) / len(decisions),
+        share=sum(1 for m in on_topic if m.topic == leading[0]) / len(answered),
+        on_topic_share=len(on_topic) / len(answered),
+        on_topic_count=len({m.representative_id for m in on_topic}),
         leading=leading,
-        answered=len(decisions),
+        answered=len(answered),
     )
 
 
-def is_drop_candidate(choice: TopicChoice, *, min_on_topic_share: float) -> bool:
-    """Tell whether so few messages are on a topic that System 2 may drop it."""
-    return choice.on_topic_share < min_on_topic_share
+def is_dropped(choice: TopicChoice, *, min_on_topic_texts: int) -> bool:
+    """Tell whether too few distinct texts of the cluster are on a topic to keep it."""
+    return choice.on_topic_count < min_on_topic_texts
 
 
-def system_two_topics(
-    choice: TopicChoice, *, cutoff: float, drop_candidate: bool
-) -> tuple[str, ...] | None:
-    """Return the topics System 2 chooses among; None when System 1's topic stands.
-
-    A drop candidate is offered every topic; any other cluster below the cutoff,
-    System 1's three leading topics.
-    """
-    if drop_candidate:
-        return choice.leading
+def system_two_topics(choice: TopicChoice, *, cutoff: float) -> tuple[str, ...] | None:
+    """Return System 1's leading topics for System 2; None when its topic stands."""
     if choice.lead >= cutoff:
         return None
     return choice.leading[:_LEADING_TOPICS]
+
+
+def system_two_messages(
+    messages: Sequence[MessageTopic], *, limit: int
+) -> tuple[str, ...]:
+    """Return up to `limit` on-topic representatives, most surely on a topic first.
+
+    One id per family; a representative is surer the smaller its probability of
+    `other`; ties by id.
+    """
+    on_topic = {
+        m.representative_id: m.other_probability or 0.0 for m in messages if m.on_topic
+    }
+    ranked = sorted(on_topic, key=lambda i: (on_topic[i], i))
+    return tuple(ranked[:limit])
 
 
 def stands(result: Aggregate | None, *, cutoff: float) -> bool:
@@ -308,7 +414,7 @@ def stands(result: Aggregate | None, *, cutoff: float) -> bool:
 
 
 def drop(noise: Aggregate | None) -> tuple[Outcome, str | None]:
-    """Return the outcome of a cluster System 2 dropped, and its noise category.
+    """Return the outcome of a dropped cluster, and its noise category.
 
     No answer to the noise question, or `none` leading it, leaves `other`.
     """
@@ -317,18 +423,33 @@ def drop(noise: Aggregate | None) -> tuple[Outcome, str | None]:
     return "noise_category", noise.answer
 
 
-def summarise(placements: Sequence[Placement]) -> Summary:
-    """Return a run's figures."""
+def summarise(
+    placements: Sequence[Placement],
+    messages: Sequence[MessageTopic],
+    *,
+    read_elapsed_s: float,
+) -> Summary:
+    """Return a run's figures; `read_elapsed_s` is the time System 1 read members."""
     outcomes = Counter(p.outcome for p in placements)
     topics = Counter(p.topic for p in placements if p.outcome == "placed")
     alone = sum(
         1 for p in placements if p.system_two_calls == 0 and p.outcome != "unsure"
     )
+    answered = [m for m in messages if m.probabilities is not None]
+    on_topic = Counter(m.topic for m in answered if m.on_topic)
+    families = sum(p.families for p in placements)
     return Summary(
         clusters={outcome: outcomes[outcome] for outcome in _OUTCOMES},
         topics={topic: n for topic, n in sorted(topics.items()) if topic is not None},
         system_one_only_share=alone / len(placements) if placements else None,
-        drop_candidates=sum(1 for p in placements if p.drop_candidate),
+        on_topic_share=on_topic.total() / len(answered) if answered else None,
+        on_topic_messages={
+            topic: n for topic, n in sorted(on_topic.items()) if topic is not None
+        },
+        members_read=len(answered),
+        families=families,
+        read_elapsed_s=read_elapsed_s,
+        decisions_per_s=families / read_elapsed_s if read_elapsed_s > 0 else None,
         system_one_calls=sum(p.system_one_calls for p in placements),
         system_two_calls=sum(p.system_two_calls for p in placements),
         input_tokens=sum(p.input_tokens for p in placements),

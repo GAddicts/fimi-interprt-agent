@@ -7,8 +7,8 @@ Usage:
         decider@system_one=systemone system_one.model=MODEL
         decider@system_two=haiku run_name=trial    # one line
 
-Writes runs/RUN_NAME/ with the resolved config, its provenance, placements.parquet
-and summary.json.
+Writes runs/RUN_NAME/ with the resolved config, its provenance, placements.parquet,
+message_topics.parquet and summary.json.
 """
 
 import logging
@@ -39,8 +39,8 @@ from fimi_interprt_agent.pipeline.models.decisions.base import (
     Question,
 )
 from fimi_interprt_agent.pipeline.steps.placement import loop, report, steps
+from fimi_interprt_agent.pipeline.steps.sampling import families, sets
 from fimi_interprt_agent.pipeline.steps.sampling import report as sampling_report
-from fimi_interprt_agent.pipeline.steps.sampling import sets
 
 # Loads .env and sets PROJECT_ROOT for ${oc.env:...} in configs.
 rootutils.setup_root(__file__, indicator=".project-root")
@@ -68,10 +68,18 @@ def main(dict_cfg: DictConfig) -> None:
             f"no message of {cfg.manifest} belongs to a cluster; "
             "point manifest at a run whose messages table has cluster ids"
         )
+    system_one = DeciderFactory.from_config(cfg.system_one)
+    system_two = DeciderFactory.from_config(cfg.system_two)
+    question = steps.topic_question(taxonomy, with_examples=cfg.placement.with_examples)
+    first_text = texts[search.members(index, cluster_ids[0])[0]]
+    for key, decider in (("system_one", system_one), ("system_two", system_two)):
+        _check_decider(decider, key=key, text=first_text, question=question)
+
     count = cfg.placement.messages_per_cluster
-    read: dict[str, list[str]] = {}
+    samples: dict[str, list[str]] = {}
+    found: dict[str, tuple[families.Family, ...]] = {}
     for cid in cluster_ids:
-        sample = sets.draw(
+        drawn = sets.draw(
             index,
             texts,
             cid,
@@ -79,24 +87,40 @@ def main(dict_cfg: DictConfig) -> None:
             rng=sets.cluster_rng(cfg.seed, cid),
         )
         # A cluster too small for a reading set is read from its first members.
-        ids = sample.reading or search.members(index, cid)
-        read[cid] = [texts[message_id] for message_id in ids[:count]]
-    system_one = DeciderFactory.from_config(cfg.system_one)
-    system_two = DeciderFactory.from_config(cfg.system_two)
-    question = steps.topic_question(taxonomy)
-    first_text = read[cluster_ids[0]][0]
-    for key, decider in (("system_one", system_one), ("system_two", system_two)):
-        _check_decider(decider, key=key, text=first_text, question=question)
+        ids = drawn.reading or search.members(index, cid)
+        samples[cid] = [texts[message_id] for message_id in ids[:count]]
+        found[cid] = families.group(
+            index,
+            texts,
+            cid,
+            duplicate_similarity=cfg.sampling.duplicate_similarity,
+        )
 
     run_dir = runs.start_run(
         cfg, name=cfg.run_name, runs_dir=paths.RUNS_DIR, repo=paths.ROOT
     )
     start_s = time.perf_counter()
+    log.info(
+        "members_reading",
+        clusters=len(cluster_ids),
+        families=sum(len(f) for f in found.values()),
+    )
+    readings = loop.read_members(
+        found,
+        texts,
+        taxonomy=taxonomy,
+        system_one=system_one,
+        with_examples=cfg.placement.with_examples,
+        concurrency=cfg.concurrency,
+    )
+    read_elapsed_s = time.perf_counter() - start_s
     placements = []
     for cid in cluster_ids:
         placement = loop.place_cluster(
             cid,
-            read[cid],
+            readings[cid],
+            sample=samples[cid],
+            texts=texts,
             taxonomy=taxonomy,
             system_one=system_one,
             system_two=system_two,
@@ -108,9 +132,11 @@ def main(dict_cfg: DictConfig) -> None:
             cluster_id=cid,
             outcome=placement.outcome,
             answered_by=placement.answered_by,
+            on_topic_count=placement.on_topic_count,
         )
         placements.append(placement)
-    summary = report.write(placements, run_dir)
+    messages = [m for cid in cluster_ids for m in readings[cid].messages]
+    summary = report.write(placements, messages, run_dir, read_elapsed_s=read_elapsed_s)
     elapsed_s = time.perf_counter() - start_s
     log.info(
         "place_clusters_finished",
@@ -125,10 +151,19 @@ def main(dict_cfg: DictConfig) -> None:
     outcomes = ", ".join(f"{n} {o}" for o, n in summary.clusters.items() if n)
     click.echo(f"{len(placements)} clusters: {outcomes}")
     alone = summary.system_one_only_share
+    on_topic = summary.on_topic_share
     click.echo(
         "decided by System 1 alone: "
         + ("undefined" if alone is None else f"{alone:.0%}")
-        + f"; drop candidates: {summary.drop_candidates}"
+        + "; member messages on a topic: "
+        + ("undefined" if on_topic is None else f"{on_topic:.0%}")
+    )
+    rate = summary.decisions_per_s
+    click.echo(
+        f"System 1 read {summary.families} families of {summary.members_read} "
+        f"members in {read_elapsed_s:.0f} s: "
+        + ("undefined" if rate is None else f"{rate:.1f}")
+        + " decisions per second"
     )
     click.echo(
         f"{summary.system_one_calls} System 1 and {summary.system_two_calls} System 2 "

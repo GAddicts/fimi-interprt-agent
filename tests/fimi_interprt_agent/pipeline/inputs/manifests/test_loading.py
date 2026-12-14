@@ -57,6 +57,35 @@ def test_manifest_round_trips_through_write_and_read(tmp_path):
     assert written["messages"]["path"] == "messages.parquet"
 
 
+def test_source_time_and_url_columns_round_trip(tmp_path):
+    raw = _manifest_dict()
+    raw["messages"] |= {
+        "source_column": "source",
+        "time_column": "time",
+        "url_column": "url",
+    }
+    manifest = loading.read(_make_run(tmp_path, raw), root=tmp_path)
+
+    loading.write(manifest, tmp_path / "again.json")
+    again = loading.read(tmp_path / "again.json", root=tmp_path)
+
+    assert (
+        again.messages.source_column,
+        again.messages.time_column,
+        again.messages.url_column,
+    ) == ("source", "time", "url")
+
+
+def test_manifest_without_source_time_and_url_columns_names_none(tmp_path):
+    manifest = loading.read(_make_run(tmp_path), root=tmp_path)
+
+    assert (
+        manifest.messages.source_column,
+        manifest.messages.time_column,
+        manifest.messages.url_column,
+    ) == (None, None, None)
+
+
 def test_read_resolves_paths_to_absolute_files(tmp_path):
     manifest = loading.read(_make_run(tmp_path), root=tmp_path)
 

@@ -3,9 +3,11 @@
 The old file holds two mappings: `topics`, a topic's name to its definition with
 positive and negative examples, and `topics_for_cleaning_with_clustering`, a noise
 category's id to a one-line description. The old pipeline and the analysts' reviews
-store a topic by its name, so the name is also the topic's id here. The old file
-has no subtopics. A topic named `Other`, in any letter case, is left out: placement
-answers `other` itself when a message fits no topic.
+store a topic by its name, so the name is also the topic's id here. A topic's
+text is a definition followed by lists of positive and negative examples: the
+definition is the text before the first examples heading, the examples the rest.
+The old file has no subtopics. A topic named `Other`, in any letter case, is left
+out: placement answers `other` itself when a message fits no topic.
 
 The output is checked by loading it as a taxonomy, and written through a `.part`
 file. Run it with
@@ -18,6 +20,7 @@ from pathlib import Path
 import yaml
 
 from fimi_interprt_agent.pipeline.inputs.taxonomies import loading
+from fimi_interprt_agent.pipeline.inputs.taxonomies.schema import split_examples
 
 
 def left_out(old: dict[str, dict[str, str]]) -> list[str]:
@@ -28,12 +31,16 @@ def left_out(old: dict[str, dict[str, str]]) -> list[str]:
 def convert(old: dict[str, dict[str, str]]) -> dict[str, object]:
     """Return the taxonomy file's content for the old file's content."""
     skipped = left_out(old)
+    topics = []
+    for name, text in old["topics"].items():
+        if name in skipped:
+            continue
+        definition, examples = split_examples(text)
+        topics.append(
+            {"id": name, "name": name, "definition": definition, "examples": examples}
+        )
     return {
-        "topics": [
-            {"id": name, "name": name, "definition": definition.strip()}
-            for name, definition in old["topics"].items()
-            if name not in skipped
-        ],
+        "topics": topics,
         "noise": [
             {"id": category, "definition": description.strip()}
             for category, description in old[

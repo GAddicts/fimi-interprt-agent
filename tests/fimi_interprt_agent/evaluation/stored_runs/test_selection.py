@@ -37,3 +37,13 @@ def test_translated_choice_writes_the_translations():
 def test_message_in_two_clusters_is_a_data_error():
     with pytest.raises(DataError, match="m1"):
         selection.export(_run(["m1"], ["m1"]), text="original")
+
+
+def test_export_keeps_each_messages_source_time_and_url():
+    exported = selection.export(_run(["m1"]), text="original")
+
+    assert (exported.sources, exported.times, exported.urls) == (
+        ("tg", "tg", "tg"),
+        (None, None, None),
+        ("", "", ""),
+    )

@@ -1,10 +1,10 @@
-"""Place one cluster: System 1 reads each message, System 2 the uncertain ones."""
+"""Place clusters: System 1 reads every member's family, System 2 the uncertain ones."""
 
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
-from attrs import define, field
+from attrs import define, field, frozen
 
 from fimi_interprt_agent.pipeline.inputs.taxonomies.schema import Taxonomy
 from fimi_interprt_agent.pipeline.models.decisions import asking
@@ -16,42 +16,104 @@ from fimi_interprt_agent.pipeline.models.decisions.base import (
 from fimi_interprt_agent.pipeline.steps.placement import steps
 from fimi_interprt_agent.pipeline.steps.placement.steps import (
     Aggregate,
+    MessageTopic,
     Outcome,
     Placement,
     PlacementConfig,
     System,
 )
+from fimi_interprt_agent.pipeline.steps.sampling.families import Family
+
+
+@frozen
+class Reading:
+    """System 1's topic answers for one cluster's members and what they cost.
+
+    `calls` is the number of families asked, one per representative.
+    """
+
+    messages: tuple[MessageTopic, ...]
+    calls: int
+    input_tokens: int
+    output_tokens: int
+
+
+def read_members(
+    families: Mapping[str, Sequence[Family]],
+    texts: Mapping[str, str],
+    *,
+    taxonomy: Taxonomy,
+    system_one: Decider[Any],
+    with_examples: bool,
+    concurrency: int,
+) -> dict[str, Reading]:
+    """Ask System 1 the topic question about each family representative of each cluster.
+
+    `families` maps a cluster id to its duplicate families; all clusters share one
+    pool of `concurrency` calls.
+    """
+    question = steps.topic_question(taxonomy, with_examples=with_examples)
+    pairs = [
+        (cid, family.representative)
+        for cid, cluster_families in families.items()
+        for family in cluster_families
+    ]
+    answers = asking.ask_all(
+        system_one,
+        [(texts[rep], question) for _, rep in pairs],
+        concurrency=concurrency,
+    )
+    by_cluster: dict[str, dict[str, asking.Answer]] = {cid: {} for cid in families}
+    for (cid, rep), answer in zip(pairs, answers, strict=True):
+        by_cluster[cid][rep] = answer
+    readings = {}
+    for cid, cluster_answers in by_cluster.items():
+        decisions = [a.decision for a in cluster_answers.values() if a.decision]
+        readings[cid] = Reading(
+            messages=steps.message_topics(
+                cid, families[cid], answers=cluster_answers, taxonomy=taxonomy
+            ),
+            calls=len(cluster_answers),
+            input_tokens=sum(d.input_tokens for d in decisions),
+            output_tokens=sum(d.output_tokens for d in decisions),
+        )
+    return readings
 
 
 def place_cluster(
     cluster_id: str,
-    texts: Sequence[str],
+    reading: Reading,
     *,
+    sample: Sequence[str],
+    texts: Mapping[str, str],
     taxonomy: Taxonomy,
     system_one: Decider[Any],
     system_two: Decider[Any],
     settings: PlacementConfig,
     concurrency: int,
 ) -> Placement:
-    """Return where the cluster of `texts` goes.
+    """Return where the cluster goes, from System 1's answers about its members.
 
-    `texts` are the messages System 1 reads, at most `messages_per_cluster` of them
-    are read; `concurrency` bounds System 1's calls at once. A cluster without
-    texts, or whose texts System 1 answered none of, is `unsure` without System 2.
-    A cluster whose System 2 call refuses or fails keeps System 1's topic and is
-    `unsure`.
+    `sample` holds the texts the noise and subtopic questions read, at most
+    `messages_per_cluster` of them; `texts` maps every message id to its text.
+    A cluster whose members System 1 answered none of is `unsure` without System
+    2. A cluster with fewer on-topic families than `min_on_topic_texts` is
+    dropped. A cluster whose System 2 call refuses or fails keeps System 1's topic
+    and is `unsure`.
     """
     run = _Run(
         cluster_id=cluster_id,
-        texts=texts[: settings.messages_per_cluster],
+        reading=reading,
+        sample=sample[: settings.messages_per_cluster],
         system_one=system_one,
         system_two=system_two,
         settings=settings,
         concurrency=concurrency,
+        system_one_calls=reading.calls,
+        input_tokens=reading.input_tokens,
+        output_tokens=reading.output_tokens,
     )
-    if not run.texts:
-        return run.result("unsure")
-    return run.place(taxonomy)
+    return run.place(taxonomy, texts)
 
 
 @define
@@ -59,7 +121,8 @@ class _Run:
     """State of placing one cluster: what was asked, what was found, what it cost."""
 
     cluster_id: str
-    texts: Sequence[str]
+    reading: Reading
+    sample: Sequence[str]
     system_one: Decider[Any]
     system_two: Decider[Any]
     settings: PlacementConfig
@@ -74,7 +137,7 @@ class _Run:
     system_one_topic: str | None = None
     lead: float | None = None
     on_topic_share: float | None = None
-    drop_candidate: bool = False
+    on_topic_count: int | None = None
     system_two_topic: str | None = None
     system_one_calls: int = 0
     system_two_calls: int = 0
@@ -83,37 +146,35 @@ class _Run:
     system_two_input_tokens: int = 0
     system_two_output_tokens: int = 0
 
-    def place(self, taxonomy: Taxonomy) -> Placement:
-        choice = steps.choose_topic(
-            self._decisions_one(steps.topic_question(taxonomy)), taxonomy
-        )
+    def place(self, taxonomy: Taxonomy, texts: Mapping[str, str]) -> Placement:
+        choice = steps.choose_topic(self.reading.messages, taxonomy)
         if choice is None:
             return self.result("unsure")
-        self.topic = self.system_one_topic = choice.topic
+        self.system_one_topic = choice.topic
         self.lead, self.on_topic_share = choice.lead, choice.on_topic_share
+        self.on_topic_count = choice.on_topic_count
         self.confidence, self.share = choice.lead, choice.share
         self.answered_by = "system_one"
-        self.drop_candidate = steps.is_drop_candidate(
-            choice, min_on_topic_share=self.settings.min_on_topic_share
-        )
-        topics = steps.system_two_topics(
-            choice, cutoff=self.settings.cutoff, drop_candidate=self.drop_candidate
-        )
+        if steps.is_dropped(
+            choice, min_on_topic_texts=self.settings.min_on_topic_texts
+        ):
+            return self._drop(taxonomy)
+        self.topic = choice.topic
+        topics = steps.system_two_topics(choice, cutoff=self.settings.cutoff)
         if topics is not None:
+            shown = steps.system_two_messages(
+                self.reading.messages, limit=self.settings.messages_per_cluster
+            )
             state, question = steps.cluster_request(
-                self.texts,
+                [texts[message_id] for message_id in shown],
                 taxonomy,
                 topics=topics,
-                drop_candidate=self.drop_candidate,
+                with_examples=self.settings.with_examples,
             )
             second = self._ask_two(state, question)
             if second is None:
                 return self.result("unsure")
-            self.system_two_topic = second.answer
-            if second.answer == steps.OTHER:
-                self.topic = None
-                return self._drop(taxonomy)
-            self.topic = second.answer
+            self.system_two_topic = self.topic = second.answer
         return self._place_subtopic(taxonomy)
 
     def _place_subtopic(self, taxonomy: Taxonomy) -> Placement:
@@ -127,7 +188,7 @@ class _Run:
         if steps.stands(first, cutoff=self.settings.cutoff):
             self.subtopic = first.answer if first else None
             return self.result("placed")
-        second = self._ask_two(steps.join(self.texts), question)
+        second = self._ask_two(steps.join(self.sample), question)
         if second is None:
             return self.result("unsure")
         self.subtopic = second.answer
@@ -140,22 +201,18 @@ class _Run:
         outcome, self.noise_category = steps.drop(noise)
         return self.result(outcome)
 
-    def _decisions_one(self, question: Question) -> list[Decision]:
-        """Ask System 1 about each text; return the answers it gave."""
+    def _ask_one(self, question: Question) -> Aggregate | None:
+        """Ask System 1 about each sampled text; return the aggregate of its answers."""
         answers = asking.ask_all(
             self.system_one,
-            [(text, question) for text in self.texts],
+            [(text, question) for text in self.sample],
             concurrency=self.concurrency,
         )
         self.system_one_calls += len(answers)
         decisions = [a.decision for a in answers if a.decision is not None]
         for decision in decisions:
             self._count(decision)
-        return decisions
-
-    def _ask_one(self, question: Question) -> Aggregate | None:
-        """Ask System 1 about each text; return the aggregate of its answers."""
-        result = steps.aggregate(self._decisions_one(question), question)
+        result = steps.aggregate(decisions, question)
         if result is not None:
             self.confidence, self.share = result.confidence, result.share
             self.answered_by = "system_one"
@@ -192,9 +249,13 @@ class _Run:
             system_one_topic=self.system_one_topic,
             lead=self.lead,
             on_topic_share=self.on_topic_share,
-            drop_candidate=self.drop_candidate,
+            on_topic_count=self.on_topic_count,
             system_two_topic=self.system_two_topic,
-            messages=len(self.texts),
+            members_read=sum(
+                1 for m in self.reading.messages if m.probabilities is not None
+            ),
+            families=self.reading.calls,
+            messages=len(self.sample),
             system_one_calls=self.system_one_calls,
             system_two_calls=self.system_two_calls,
             input_tokens=self.input_tokens,

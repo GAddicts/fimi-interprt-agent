@@ -37,9 +37,9 @@ flowchart TD
         nloop["pipeline/steps/naming/loop.py<br/>names one cluster with a writer and a reader"]:::side
         nreport["pipeline/steps/naming/report.py<br/>reads prompts and phrases, writes narratives and trace"]:::side
         taxonomies["pipeline/inputs/taxonomies/<br/>schema.py: taxonomy format; loading.py: reads it"]:::side
-        psteps["pipeline/steps/placement/steps.py<br/>questions, aggregate, outcome rules"]:::pure
-        ploop["pipeline/steps/placement/loop.py<br/>places one cluster with System 1 and System 2"]:::side
-        preport["pipeline/steps/placement/report.py<br/>writes placements and summary"]:::side
+        psteps["pipeline/steps/placement/steps.py<br/>questions, member topics, drop and outcome rules"]:::pure
+        ploop["pipeline/steps/placement/loop.py<br/>reads every family with System 1, places clusters with System 2"]:::side
+        preport["pipeline/steps/placement/report.py<br/>writes placements, member topics and summary"]:::side
         cli --> config
         cli --> paths
         config --> decisions
@@ -71,6 +71,7 @@ flowchart TD
         cli --> taxonomies
         cli --> ploop --> psteps --> taxonomies
         psteps --> decisions
+        psteps --> sets
         ploop --> asking
         cli --> preport --> psteps
     end
@@ -98,9 +99,11 @@ writer and the reader for one cluster, asking the writer again when a sentence i
 and recording each call by message id, never by text; `report.py` reads the prompts and the phrase list in `prompts/`
 and writes the results. A `writers` kind is effectful like a `decisions` kind, with its request building and reply
 parsing in pure module functions. `placement` splits the same way: `steps.py` builds the topic, noise and subtopic
-questions from a taxonomy and System 2's cluster-level topic question, chooses System 1's topic (largest mean among
-the topics, its lead over the runner-up) and holds the drop-candidate and outcome rules; `loop.py` asks System 1 per
-message and System 2 once per cluster below the cutoff or drop candidate, and `report.py` writes. The `cascade`
+questions from a taxonomy and System 2's cluster-level topic question, gives each member its family
+representative's topic answer, chooses the cluster's topic from all its members (largest mean among the topics, its
+lead over the runner-up), counts its on-topic families and holds the drop and outcome rules; `loop.py` asks System 1
+about every family representative of every cluster in one pool of calls and System 2 once per cluster below the
+cutoff, with its on-topic messages, and `report.py` writes the placements and one row per member. The `cascade`
 decider kind asks a first decider and passes the question to a second below its cutoff; `Decision.decided_by` records
 the kind that answered.
 

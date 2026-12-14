@@ -127,7 +127,7 @@ class PlaceClustersConfig(EntryConfig):
     taxonomy: Path
     sampling: SamplingConfig = SamplingConfig()
     placement: PlacementConfig = PlacementConfig()
-    concurrency: PositiveInt = Field(default=8, description="System 1 calls at once")
+    concurrency: PositiveInt = Field(default=32, description="System 1 calls at once")
     limit_clusters: PositiveInt | None = Field(
         default=None, description="place only the first N clusters by id; null: all"
     )

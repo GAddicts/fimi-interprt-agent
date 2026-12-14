@@ -45,6 +45,9 @@ def write(
             "id": pa.array(exported.message_ids, pa.string()),
             "text": pa.array(exported.texts, pa.string()),
             "cluster_id": pa.array(exported.cluster_ids, pa.string()),
+            "source": pa.array(exported.sources, pa.string()),
+            "time": pa.array(exported.times, pa.timestamp("ns", tz="UTC")),
+            "url": pa.array(exported.urls, pa.string()),
         }
     )
     pq.write_table(messages, run_dir / _MESSAGES_FILE)
@@ -62,6 +65,9 @@ def write(
             id_column="id",
             text_column="text",
             cluster_column="cluster_id",
+            source_column="source",
+            time_column="time",
+            url_column="url",
         ),
         clusters=ClustersPart(path=run_dir / _CLUSTERS_FILE, id_column="id"),
         embeddings=EmbeddingsPart(

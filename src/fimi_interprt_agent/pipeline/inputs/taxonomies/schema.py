@@ -1,5 +1,6 @@
 """The taxonomy file: topics with optional subtopics, and noise categories to drop."""
 
+import re
 from collections.abc import Sequence
 from typing import Self
 
@@ -7,6 +8,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 # Answers the placement questions add to a taxonomy's own ids, in any letter case.
 _RESERVED_IDS = frozenset({"other", "none"})
+# The headings of the example lists in the old pipeline's topic texts.
+_EXAMPLES_HEADING = re.compile(r"(?:Positive|Negative) examples:")
 
 
 class _Entry(BaseModel):
@@ -24,11 +27,16 @@ class Subtopic(_Entry):
 
 
 class Topic(_Entry):
-    """One topic, not named `other`; its subtopic ids are unique within it."""
+    """One topic, not named `other`; its subtopic ids are unique within it.
+
+    `examples` holds lists of messages that do and do not carry the topic, "" for
+    none.
+    """
 
     id: str = Field(min_length=1)
     name: str
     definition: str
+    examples: str = ""
     subtopics: tuple[Subtopic, ...] = ()
 
     @model_validator(mode="after")
@@ -61,6 +69,18 @@ class Taxonomy(_Entry):
         _check_ids([t.id for t in self.topics], "topics")
         _check_ids([n.id for n in self.noise], "noise categories")
         return self
+
+
+def split_examples(text: str) -> tuple[str, str]:
+    """Return an old topic text's definition and its examples, both stripped.
+
+    The examples start at the first "Positive examples:" or "Negative examples:"
+    heading; a text without one is all definition.
+    """
+    heading = _EXAMPLES_HEADING.search(text)
+    if heading is None:
+        return text.strip(), ""
+    return text[: heading.start()].strip(), text[heading.start() :].strip()
 
 
 def _check_ids(ids: Sequence[str], where: str) -> None:
