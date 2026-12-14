@@ -22,7 +22,11 @@ from fimi_interprt_agent.pipeline.steps.naming.steps import (
     Summary,
 )
 from fimi_interprt_agent.pipeline.steps.support import report as support_report
-from fimi_interprt_agent.pipeline.steps.support.steps import Candidate, MessageInfo
+from fimi_interprt_agent.pipeline.steps.support.steps import (
+    Candidate,
+    MessageInfo,
+    Unit,
+)
 
 _NARRATIVES_FILE = "narratives.parquet"
 _CLUSTERS_FILE = "clusters.parquet"
@@ -42,6 +46,7 @@ _NARRATIVES_SCHEMA = pa.schema(
         ("reason", pa.string()),
         ("covered_by", pa.string()),
         ("families", pa.int64()),
+        ("unclustered", pa.int64()),
         ("messages", pa.int64()),
         ("disputing", pa.int64()),
         ("clusters", pa.int64()),
@@ -95,7 +100,8 @@ def read_placements(folder: Path) -> Placements:
     """Return the topics and on-topic members of a `place-clusters` run folder.
 
     A cluster is kept when the run gave it a topic and did not drop it to a noise
-    category or `other`.
+    category or `other`. Rows with a null cluster id are texts in no cluster;
+    those on a topic are grouped by their representative under that topic.
 
     Raises:
         DataError: A table is missing or lacks a column.
@@ -108,9 +114,18 @@ def read_placements(folder: Path) -> Placements:
                 "place-clusters run folder"
             )
     loading.require_columns(placed, ["cluster_id", "outcome", "topic"])
-    loading.require_columns(topics_path, ["message_id", "on_topic"])
+    columns = ["cluster_id", "message_id", "representative_id", "topic", "on_topic"]
+    loading.require_columns(topics_path, columns)
     rows = pq.read_table(placed, columns=["cluster_id", "outcome", "topic"]).to_pylist()
-    members = pq.read_table(topics_path, columns=["message_id", "on_topic"])
+    members = pq.read_table(topics_path, columns=columns).to_pylist()
+    families: dict[tuple[str, str], list[str]] = {}
+    for m in members:
+        if m["cluster_id"] is None and m["on_topic"] and m["topic"] is not None:
+            key = (str(m["topic"]), str(m["representative_id"]))
+            families.setdefault(key, []).append(str(m["message_id"]))
+    unclustered: dict[str, list[Unit]] = {}
+    for (topic, rep), ids in sorted(families.items()):
+        unclustered.setdefault(topic, []).append(Unit(rep, tuple(sorted(ids))))
     return Placements(
         topics={
             str(r["cluster_id"]): str(r["topic"])
@@ -118,8 +133,11 @@ def read_placements(folder: Path) -> Placements:
             if r["topic"] is not None and r["outcome"] in ("placed", "unsure")
         },
         on_topic=frozenset(
-            str(m["message_id"]) for m in members.to_pylist() if m["on_topic"]
+            str(m["message_id"])
+            for m in members
+            if m["on_topic"] and m["cluster_id"] is not None
         ),
+        unclustered={t: tuple(units) for t, units in unclustered.items()},
     )
 
 
@@ -165,11 +183,12 @@ def write(
         pa.Table.from_pylist(rows, schema=_NARRATIVES_SCHEMA),
         run_dir / _NARRATIVES_FILE,
     )
-    members = {u.representative_id: u.members for r in results for u in r.scope.units}
+    units = [u for r in results for u in (*r.scope.units, *r.scope.unclustered)]
     support_report.write_assignments(
         [a for r in results for a in r.assignments],
-        members,
+        {u.representative_id: u.members for u in units},
         run_dir / support_report.ASSIGNMENTS_FILE,
+        in_cluster={u.representative_id: u.cluster_id is not None for u in units},
     )
     pq.write_table(
         pa.Table.from_pylist([asdict(c) for c in clusters], schema=_CLUSTERS_SCHEMA),
@@ -196,6 +215,7 @@ def _narrative_row(result: ScopeResult, candidate: Candidate) -> dict[str, objec
         "reason": judgement.reason,
         "covered_by": judgement.covered_by,
         "families": figures.families,
+        "unclustered": figures.unclustered,
         "messages": figures.messages,
         "disputing": figures.disputing,
         "clusters": figures.clusters,

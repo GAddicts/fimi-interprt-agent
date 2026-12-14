@@ -19,11 +19,12 @@ from fimi_interprt_agent.pipeline.inputs.manifests.schema import (
 )
 
 SIZES = {"a": 12, "b": 5, "c": 1}
+UNCLUSTERED = ["u0", "u1", "u2"]
 
 
 def _write_manifest(folder):
-    ids = [f"{c}{i}" for c, n in SIZES.items() for i in range(n)]
-    clusters = [c for c, n in SIZES.items() for _ in range(n)]
+    ids = [f"{c}{i}" for c, n in SIZES.items() for i in range(n)] + UNCLUSTERED
+    clusters = [c for c, n in SIZES.items() for _ in range(n)] + [None] * 3
     pq.write_table(
         pa.table(
             {
@@ -69,8 +70,17 @@ def _write_placements(folder):
         folder / "placements.parquet",
     )
     on_topic = [f"a{i}" for i in range(6)] + ["b0", "b1"]
+    # Messages `u0` and `u1` are one family on topic t1; `u2` is off topic.
     pq.write_table(
-        pa.table({"message_id": on_topic, "on_topic": [True] * len(on_topic)}),
+        pa.table(
+            {
+                "cluster_id": [m[0] for m in on_topic] + [None] * 3,
+                "message_id": [*on_topic, *UNCLUSTERED],
+                "representative_id": [*on_topic, "u0", "u0", "u2"],
+                "topic": ["t1"] * (len(on_topic) + 3),
+                "on_topic": [True] * (len(on_topic) + 2) + [False],
+            }
+        ),
         folder / "message_topics.parquet",
     )
 
@@ -146,6 +156,56 @@ def test_with_placements_a_topics_clusters_share_one_scope_of_on_topic_members(
         "b0",
         "b1",
     }
+
+
+def test_texts_in_no_cluster_are_compared_with_selected_narratives_only(
+    tmp_path, monkeypatch
+):
+    _write_placements(tmp_path / "placed")
+
+    run_dir = _run(
+        tmp_path,
+        monkeypatch,
+        f"placements_dir={tmp_path / 'placed'}",
+        "support.generic_share=1.0",
+    )
+
+    narratives = pq.read_table(run_dir / "narratives.parquet").to_pylist()
+    selected = {n["id"] for n in narratives if n["status"] == "selected"}
+    assert selected
+    rows = pq.read_table(run_dir / "assignments.parquet").to_pylist()
+    outside = [r for r in rows if not r["in_cluster"]]
+    assert {r["narrative_id"] for r in outside} == selected
+    assert {r["message_id"] for r in outside} == {"u0", "u1"}
+    # The constant decider says u0's family states every selected narrative.
+    assert {n["unclustered"] for n in narratives if n["id"] in selected} == {1}
+
+
+def test_texts_in_no_cluster_are_reported_apart_from_cluster_coverage(
+    tmp_path, monkeypatch
+):
+    _write_placements(tmp_path / "placed")
+
+    run_dir = _run(
+        tmp_path,
+        monkeypatch,
+        f"placements_dir={tmp_path / 'placed'}",
+        "support.generic_share=1.0",
+    )
+
+    summary = json.loads((run_dir / "summary.json").read_text("utf-8"))
+    assert (summary["unclustered_read"], summary["unclustered_coverage"]) == (1, 1.0)
+    clusters = pq.read_table(run_dir / "clusters.parquet").to_pylist()
+    assert [r["families_covered"] for r in clusters] == [6, 2, 0]
+
+
+def test_without_placements_texts_in_no_cluster_are_not_read(tmp_path, monkeypatch):
+    run_dir = _run(tmp_path, monkeypatch)
+
+    rows = pq.read_table(run_dir / "assignments.parquet").to_pylist()
+    assert all(r["in_cluster"] for r in rows)
+    summary = json.loads((run_dir / "summary.json").read_text("utf-8"))
+    assert summary["unclustered_read"] == 0
 
 
 def test_a_run_above_max_decisions_is_refused_before_it_starts(

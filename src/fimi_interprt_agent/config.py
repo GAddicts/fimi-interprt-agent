@@ -102,13 +102,21 @@ class NameClustersConfig(EntryConfig):
     placements_dir: Path | None = Field(
         default=None,
         description="a place-clusters run folder: dropped clusters are skipped, only "
-        "on-topic members read, and a topic's clusters share their candidates; null: "
-        "each cluster alone with all its members",
+        "on-topic members read, a topic's clusters share their candidates, and its "
+        "on-topic messages in no cluster are compared with its selected ones; null: "
+        "each cluster alone with all its members, messages in no cluster unread",
     )
     sampling: SamplingConfig = SamplingConfig()
     naming: NamingConfig = NamingConfig()
     support: SupportConfig = SupportConfig()
     concurrency: PositiveInt = Field(default=32, description="System 1 calls at once")
+    max_failed_share: float = Field(
+        default=0.02,
+        ge=0,
+        le=1,
+        description="a run stops before writing results when more of one reading "
+        "phase's System 1 decisions failed than this share",
+    )
     limit_clusters: PositiveInt | None = Field(
         default=None, description="name only the first N clusters by id; null: all"
     )
@@ -139,8 +147,21 @@ class PlaceClustersConfig(EntryConfig):
     sampling: SamplingConfig = SamplingConfig()
     placement: PlacementConfig = PlacementConfig()
     concurrency: PositiveInt = Field(default=32, description="System 1 calls at once")
+    max_failed_share: float = Field(
+        default=0.02,
+        ge=0,
+        le=1,
+        description="a run stops before writing results when more of one reading "
+        "phase's System 1 decisions failed than this share",
+    )
     limit_clusters: PositiveInt | None = Field(
         default=None, description="place only the first N clusters by id; null: all"
+    )
+    read_unclustered: bool = Field(
+        default=True,
+        description="true: System 1 also answers the topic question for every "
+        "message in no cluster, whatever limit_clusters; it never changes a "
+        "cluster's placement",
     )
     # Two deciders of one group: `decider@system_one=KIND` selects each.
     # SerializeAsAny keeps the kind's own fields in the run's config.yaml.
@@ -171,6 +192,13 @@ class MatchNarrativesConfig(EntryConfig):
     )
     support: AssignConfig = AssignConfig()
     concurrency: PositiveInt = Field(default=32, description="System 1 calls at once")
+    max_failed_share: float = Field(
+        default=0.02,
+        ge=0,
+        le=1,
+        description="a run stops before writing results when more of one reading "
+        "phase's System 1 decisions failed than this share",
+    )
     # SerializeAsAny keeps the kind's own fields in the run's config.yaml.
     system_one: SerializeAsAny[DeciderConfig]
 

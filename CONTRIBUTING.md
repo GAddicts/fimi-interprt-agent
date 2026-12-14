@@ -111,15 +111,15 @@ run whose estimate of decisions is too large, runs the greedy cover and gives ev
 `steps.py` forms the scopes (a placed topic's clusters, or each cluster alone), chooses the texts a proposal shows and
 builds the writer's requests and the run's figures, and `loop.py`, for one scope, asks the writer for candidates per
 cluster and round, asking again when a sentence is off length or attributes the claim and recording each call by
-message id, never by text, has `support` assign the scope's texts to the new candidates, and lets `support` select;
+message id, never by text, has `support` compare each new candidate with the texts of its cluster's neighbourhood (the clusters of the scope with the nearest centroids), lets `support` select, compares each picked candidate with the rest of the scope and the selected ones with the scope's texts in no cluster;
 `report.py` reads the prompt, the phrase list and a placement run and writes the results. A `writers` kind is effectful like a `decisions` kind, with its request building and reply
 parsing in pure module functions. `placement` splits the same way: `steps.py` builds the topic, noise and subtopic
 questions from a taxonomy and System 2's cluster-level topic question, gives each member its family
 representative's topic answer, chooses the cluster's topic from all its members (largest mean among the topics, its
 lead over the runner-up), counts its on-topic families and holds the drop and outcome rules; `loop.py` asks System 1
-about every family representative of every cluster in one pool of calls and, only with `placement.ask_system_two`, System 2 once per
+about every family representative of every cluster, and of the messages in no cluster, in one pool of calls and, only with `placement.ask_system_two`, System 2 once per
 cluster below the cutoff, with its on-topic messages (else that cluster is `unsure`), and `report.py` writes
-the placements and one row per member. The `cascade`
+the placements and one row per member and per message in no cluster. The `cascade`
 decider kind asks a first decider and passes the question to a second below its cutoff; `Decision.decided_by` records
 the kind that answered. `Decider.decide_all` asks several questions about one text; the `systemone` kind sends them
 in one call, which the decision model answers about seven times faster than one call per question.

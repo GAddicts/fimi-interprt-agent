@@ -20,3 +20,4 @@ support:
   max_decisions: 500000  # a run whose estimate of System 1 decisions is larger is refused before any call
 
 concurrency: 32  # System 1 calls at once
+max_failed_share: 0.02  # a run stops before writing results when more of one reading phase's System 1 decisions failed than this share

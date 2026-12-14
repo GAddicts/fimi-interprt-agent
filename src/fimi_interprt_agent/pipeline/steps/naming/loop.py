@@ -1,4 +1,4 @@
-"""Name one scope: propose candidates per cluster, assign the scope's texts, select."""
+"""Name one scope: propose, compare with neighbourhoods, select, complete."""
 
 import time
 from collections.abc import Mapping, Sequence
@@ -7,6 +7,7 @@ from typing import Any
 import numpy as np
 from attrs import define, field
 
+from fimi_interprt_agent.pipeline.models.decisions import asking
 from fimi_interprt_agent.pipeline.models.decisions.base import Decider
 from fimi_interprt_agent.pipeline.models.writers.base import (
     WriteFailed,
@@ -24,6 +25,8 @@ from fimi_interprt_agent.pipeline.steps.naming.steps import (
     Scope,
     ScopeCluster,
     ScopeResult,
+    Stage,
+    StageDecisions,
     TraceRecord,
 )
 from fimi_interprt_agent.pipeline.steps.support import loop as support_loop
@@ -31,8 +34,10 @@ from fimi_interprt_agent.pipeline.steps.support import steps as support_steps
 from fimi_interprt_agent.pipeline.steps.support.steps import (
     Assignment,
     Candidate,
+    Judgement,
     MessageInfo,
     SupportConfig,
+    Unit,
 )
 
 
@@ -49,13 +54,23 @@ def name_scope(
     with_sources: bool,
     concurrency: int,
     rngs: Mapping[str, np.random.Generator],
+    max_failed_share: float = 1.0,
 ) -> ScopeResult:
     """Return the candidates of a scope, their verdicts, judgements and figures.
 
-    Every cluster proposes; every text of the scope is assigned to the new
-    candidates; for up to `rounds` rounds in all, clusters with at least
-    `min_uncovered` unsupported families propose again from those. `rngs` holds
-    each cluster's own generator; `info` maps message ids to their metadata.
+    Stage A: every cluster proposes, and each new candidate is compared with the
+    texts of its cluster's neighbourhood; for up to `rounds` rounds in all,
+    clusters with at least `min_uncovered` families no candidate they were
+    compared with supports propose again from those. The cover then picks from
+    those supports. Stage B: each picked candidate is compared with the scope's
+    texts it was not compared with yet, and every candidate is judged, only the
+    picked ones selectable. Last, the scope's texts in no cluster are compared
+    with the selected candidates. `rngs` holds each cluster's own generator;
+    `info` maps message ids to their metadata.
+
+    Raises:
+        DecisionsFailedError: More than `max_failed_share` of a stage's
+            decisions failed.
     """
     run = _Run(
         scope=scope,
@@ -84,8 +99,18 @@ def name_scope(
         ]
         if not new:
             continue
-        run.assign(new)
-    return run.result(info, with_sources=with_sources)
+        run.assign_near(new)
+    run.check(
+        "stage_a", "comparing candidates with their neighbourhoods", max_failed_share
+    )
+    picked = run.complete_picked()
+    run.check(
+        "stage_b", "comparing selected candidates with their topic", max_failed_share
+    )
+    judgements = run.judge(picked)
+    run.read_unclustered(judgements)
+    run.check("unclustered", "reading texts in no cluster", max_failed_share)
+    return run.result(judgements, info, with_sources=with_sources)
 
 
 @define
@@ -106,6 +131,9 @@ class _Run:
     trace: list[TraceRecord] = field(factory=list)
     calls: dict[str, int] = field(factory=dict)
     assign_elapsed_s: float = 0.0
+    stages: dict[Stage, list[Assignment]] = field(
+        factory=lambda: {"stage_a": [], "stage_b": [], "unclustered": []}
+    )
 
     def supported(self) -> frozenset[str]:
         return frozenset(a.representative_id for a in self.assignments if a.supports)
@@ -235,30 +263,99 @@ class _Run:
             raise _Ended(status)
         return claims
 
-    def assign(self, new: Sequence[Candidate]) -> None:
-        start_s = time.perf_counter()
-        self.assignments.extend(
-            support_loop.assign(
-                new,
-                self.scope.units,
-                self.texts,
-                decider=self.decider,
-                settings=self.support,
-                concurrency=self.concurrency,
-            )
+    def assign_near(self, new: Sequence[Candidate]) -> None:
+        """Compare each new candidate with its cluster's neighbourhood (stage A)."""
+        by_cluster: dict[str, list[Candidate]] = {}
+        for candidate in new:
+            by_cluster.setdefault(str(candidate.cluster_id), []).append(candidate)
+        self._assign(
+            "stage_a",
+            [
+                (candidates, self.scope.neighbourhood(cid))
+                for cid, candidates in by_cluster.items()
+            ],
         )
+
+    def complete_picked(self) -> list[str]:
+        """Return the cover's picks, each compared with the texts it lacks (stage B)."""
+        ids = [c.id for c in self.candidates]
+        picked = support_steps.select(
+            ids,
+            support_steps.supporting(self.assignments),
+            families=len(self.scope.units),
+            settings=self.support,
+        )
+        asked: dict[str, set[str]] = {i: set() for i in picked}
+        for a in self.assignments:
+            if a.narrative_id in asked:
+                asked[a.narrative_id].add(a.representative_id)
+        by_id = {c.id: c for c in self.candidates}
+        groups = [
+            ([by_id[i]], missing)
+            for i in picked
+            if (
+                missing := [
+                    u for u in self.scope.units if u.representative_id not in asked[i]
+                ]
+            )
+        ]
+        self._assign("stage_b", groups)
+        return picked
+
+    def judge(self, picked: Sequence[str]) -> dict[str, Judgement]:
+        return support_steps.judge(
+            [c.id for c in self.candidates],
+            support_steps.supporting(self.assignments),
+            families=len(self.scope.units),
+            settings=self.support,
+            selectable=set(picked),
+        )
+
+    def read_unclustered(self, judgements: Mapping[str, Judgement]) -> None:
+        """Compare the scope's texts in no cluster with its selected candidates."""
+        selected = [c for c in self.candidates if judgements[c.id].status == "selected"]
+        if selected and self.scope.unclustered:
+            self._assign("unclustered", [(selected, self.scope.unclustered)])
+
+    def _assign(
+        self,
+        stage: Stage,
+        groups: Sequence[tuple[Sequence[Candidate], Sequence[Unit]]],
+    ) -> None:
+        start_s = time.perf_counter()
+        found = support_loop.assign_groups(
+            groups,
+            self.texts,
+            decider=self.decider,
+            settings=self.support,
+            concurrency=self.concurrency,
+        )
+        self.assignments.extend(found)
+        self.stages[stage].extend(found)
         self.assign_elapsed_s += time.perf_counter() - start_s
 
+    def _decisions(self, stage: Stage) -> int:
+        return sum(a.decisions for a in self.stages[stage])
+
+    def check(self, stage: Stage, phase: str, max_share: float) -> None:
+        found = self.stages[stage]
+        asking.check_failed(
+            sum(a.failed for a in found),
+            sum(a.decisions for a in found),
+            phase=phase,
+            max_share=max_share,
+        )
+
     def result(
-        self, info: Mapping[str, MessageInfo], *, with_sources: bool
+        self,
+        judgements: Mapping[str, Judgement],
+        info: Mapping[str, MessageInfo],
+        *,
+        with_sources: bool,
     ) -> ScopeResult:
         units = self.scope.units
-        by_rep = {u.representative_id: u for u in units}
+        by_rep = {u.representative_id: u for u in (*units, *self.scope.unclustered)}
         ids = [c.id for c in self.candidates]
-        support = support_steps.supporting(self.assignments)
-        judgements = support_steps.judge(
-            ids, support, families=len(units), settings=self.support
-        )
         by_narrative: dict[str, list[Assignment]] = {i: [] for i in ids}
         for a in self.assignments:
             by_narrative[a.narrative_id].append(a)
@@ -281,6 +378,11 @@ class _Run:
             proposals=tuple(self.proposals),
             trace=tuple(self.trace),
             assign_elapsed_s=self.assign_elapsed_s,
+            decisions=StageDecisions(
+                stage_a=self._decisions("stage_a"),
+                stage_b=self._decisions("stage_b"),
+                unclustered=self._decisions("unclustered"),
+            ),
         )
 
 

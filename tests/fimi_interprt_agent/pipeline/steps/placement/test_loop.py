@@ -82,7 +82,9 @@ def _decider(kind: str, top: float = 1.0, by_text=None, **answers: str):
     )
 
 
-FAMILIES = {"c": (Family("m1", ("m1", "m2")), Family("m3", ("m3",)))}
+FAMILIES: dict[str | None, tuple[Family, ...]] = {
+    "c": (Family("m1", ("m1", "m2")), Family("m3", ("m3",)))
+}
 TEXTS = {"m1": "t1", "m2": "t2", "m3": "t3", "m4": "t4"}
 
 

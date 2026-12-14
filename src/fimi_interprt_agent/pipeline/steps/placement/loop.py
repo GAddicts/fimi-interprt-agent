@@ -30,17 +30,19 @@ from fimi_interprt_agent.pipeline.steps.sampling.families import Family
 class Reading:
     """System 1's topic answers for one cluster's members and what they cost.
 
-    `calls` is the number of families asked, one per representative.
+    `calls` is the number of families asked, one per representative, `failed`
+    the number whose call failed.
     """
 
     messages: tuple[MessageTopic, ...]
     calls: int
     input_tokens: int
     output_tokens: int
+    failed: int = 0
 
 
 def read_members(
-    families: Mapping[str, Sequence[Family]],
+    families: Mapping[str | None, Sequence[Family]],
     texts: Mapping[str, str],
     *,
     taxonomy: Taxonomy,
@@ -48,12 +50,12 @@ def read_members(
     with_examples: bool,
     passage_chars: int,
     concurrency: int,
-) -> dict[str, Reading]:
+) -> dict[str | None, Reading]:
     """Ask System 1 the topic question about each family representative of each cluster.
 
-    `families` maps a cluster id to its duplicate families; all clusters share one
-    pool of `concurrency` calls. Each text is read up to the end of its first
-    passage of at most `passage_chars` characters.
+    `families` maps a cluster id to its duplicate families, None to the families of
+    messages in no cluster; all share one pool of `concurrency` calls. Each text is
+    read up to the end of its first passage of at most `passage_chars` characters.
     """
     question = steps.topic_question(taxonomy, with_examples=with_examples)
     pairs = [
@@ -69,7 +71,9 @@ def read_members(
         ],
         concurrency=concurrency,
     )
-    by_cluster: dict[str, dict[str, asking.Answer]] = {cid: {} for cid in families}
+    by_cluster: dict[str | None, dict[str, asking.Answer]] = {
+        cid: {} for cid in families
+    }
     for (cid, rep), answer in zip(pairs, answers, strict=True):
         by_cluster[cid][rep] = answer
     readings = {}
@@ -82,6 +86,7 @@ def read_members(
             calls=len(cluster_answers),
             input_tokens=sum(d.input_tokens for d in decisions),
             output_tokens=sum(d.output_tokens for d in decisions),
+            failed=asking.failed_count(list(cluster_answers.values())),
         )
     return readings
 

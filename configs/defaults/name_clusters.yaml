@@ -8,7 +8,7 @@ log_level: "info"  # debug|info|warning|error
 log_format: "auto"  # auto|console|json; auto: console in a terminal, JSON otherwise
 manifest: ???
 root: null  # folder the manifest's files must lie in; null: the project root
-placements_dir: null  # a place-clusters run folder: dropped clusters are skipped, only on-topic members read, and a topic's clusters share their candidates; null: each cluster alone with all its members
+placements_dir: null  # a place-clusters run folder: dropped clusters are skipped, only on-topic members read, a topic's clusters share their candidates, and its on-topic messages in no cluster are compared with its selected ones; null: each cluster alone with all its members, messages in no cluster unread
 sampling:
   duplicate_similarity: 0.995  # members this similar are one family
   min_families: 8  # fewer families: the cluster gets no sets
@@ -47,6 +47,8 @@ support:
   min_gain: 2  # provisional; the cover stops when the best gain is below this
   redundant_share: 0.8  # provisional; a candidate not selected whose supporting families are covered by selected ones at least this much is redundant
   generic_share: 0.5  # provisional; a candidate supported by more than this share of its scope's families is kept for review as too_broad, never selected
+  scope_neighbours: 5  # provisional; a candidate is first compared only with the texts of its own cluster and of this many clusters of its topic with the most similar centroids, and with the rest of the topic once the cover picks it; null: every candidate with the whole topic at once
 
 concurrency: 32  # System 1 calls at once
+max_failed_share: 0.02  # a run stops before writing results when more of one reading phase's System 1 decisions failed than this share
 limit_clusters: null  # name only the first N clusters by id; null: all

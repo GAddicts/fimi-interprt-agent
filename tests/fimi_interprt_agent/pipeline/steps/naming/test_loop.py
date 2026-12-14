@@ -1,12 +1,15 @@
 """Naming one scope: proposals per cluster and round, assignment across the scope."""
 
 import numpy as np
+import pytest
 from attrs import define, field
 
+from fimi_interprt_agent.pipeline.models.decisions.asking import DecisionsFailedError
 from fimi_interprt_agent.pipeline.models.decisions.base import (
     Decider,
     DeciderConfig,
     Decision,
+    DecisionFailed,
     Question,
 )
 from fimi_interprt_agent.pipeline.models.writers.base import (
@@ -24,8 +27,13 @@ from fimi_interprt_agent.pipeline.steps.naming.steps import (
     Prompts,
     Scope,
     ScopeCluster,
+    StageDecisions,
 )
-from fimi_interprt_agent.pipeline.steps.support.steps import SupportConfig, Unit
+from fimi_interprt_agent.pipeline.steps.support.steps import (
+    Judgement,
+    SupportConfig,
+    Unit,
+)
 
 PROMPTS = Prompts(propose=Prompt("propose", "propose", "p1"), attribution=())
 NAMING = NamingConfig(
@@ -245,3 +253,116 @@ def test_the_trace_holds_message_ids_and_never_a_text():
     for record in result.trace:
         assert set(record.message_ids) <= set(TEXTS)
         assert not set(TEXTS.values()) & set(record.message_ids)
+
+
+# Clusters a and c both give "alpha", b gives "beta"; a and c are no neighbours.
+SCOPED_TEXTS = {
+    "a1": "alpha one",
+    "a2": "alpha two",
+    "b1": "beta one",
+    "b2": "beta six",
+    "c1": "alpha three",
+    "c2": "alpha four",
+    "u1": "alpha five",
+    "u2": "beta two",
+}
+NEIGHBOURS = {"a": ("b",), "b": ("a",), "c": ("b",)}
+ONE_ROUND = NamingConfig(sample_size=4, rounds=1, min_words=1, length_retries=0)
+
+
+def _scoped(neighbours, unclustered=()) -> Scope:
+    clusters = {}
+    for rep in SCOPED_TEXTS:
+        if rep[0] != "u":
+            clusters.setdefault(rep[0], []).append(Unit(rep, (rep,), rep[0]))
+    return Scope(
+        "t",
+        tuple(
+            ScopeCluster(cid, tuple(units), (), len(units), neighbours[cid])
+            for cid, units in sorted(clusters.items())
+        ),
+        unclustered=tuple(Unit(rep, (rep,)) for rep in unclustered),
+    )
+
+
+def _name_scoped(scope: Scope, support=SUPPORT, decider=None, max_failed_share=1.0):
+    return loop.name_scope(
+        scope,
+        SCOPED_TEXTS,
+        writer=EchoWriter(WriterConfig(kind="echo")),
+        decider=decider or KeywordDecider(DeciderConfig(kind="keyword")),
+        prompts=PROMPTS,
+        naming=ONE_ROUND,
+        support=support,
+        info={},
+        with_sources=False,
+        concurrency=2,
+        rngs={c: np.random.default_rng(0) for c in "abc"},
+        max_failed_share=max_failed_share,
+    )
+
+
+def _compared(result, narrative_id: str) -> list[str]:
+    return sorted(
+        a.representative_id
+        for a in result.assignments
+        if a.narrative_id == narrative_id
+    )
+
+
+def test_stage_a_compares_a_candidate_only_with_its_neighbourhood():
+    # Nothing has enough support to be picked, so no stage B follows.
+    result = _name_scoped(_scoped(NEIGHBOURS), SupportConfig(min_support_texts=9))
+
+    assert _compared(result, "c-r1-1") == ["b1", "b2", "c1", "c2"]
+    assert _compared(result, "a-r1-1") == ["a1", "a2", "b1", "b2"]
+    assert result.decisions == StageDecisions(stage_a=12)
+
+
+def test_without_neighbourhoods_stage_a_compares_every_candidate_with_the_topic():
+    result = _name_scoped(
+        _scoped(dict.fromkeys("abc")), SupportConfig(min_support_texts=9)
+    )
+
+    assert _compared(result, "c-r1-1") == ["a1", "a2", "b1", "b2", "c1", "c2"]
+
+
+def test_stage_b_completes_picked_candidates_and_can_turn_one_redundant():
+    result = _name_scoped(_scoped(NEIGHBOURS))
+
+    assert _compared(result, "c-r1-1") == ["a1", "a2", "b1", "b2", "c1", "c2"]
+    assert result.figures["a-r1-1"].families == 4
+    assert result.judgements["a-r1-1"].status == "selected"
+    assert result.judgements["c-r1-1"] == Judgement("redundant", covered_by="a-r1-1")
+    # Each of the three picked candidates lacked the two texts of one cluster.
+    assert result.decisions.stage_b == 6
+
+
+def test_texts_in_no_cluster_are_compared_only_with_selected_narratives():
+    result = _name_scoped(_scoped(NEIGHBOURS, unclustered=("u1", "u2")))
+
+    selected = sorted(c for c, j in result.judgements.items() if j.status == "selected")
+    outside = {
+        a.narrative_id for a in result.assignments if a.representative_id == "u1"
+    }
+    assert outside == set(selected) == {"a-r1-1", "b-r1-1"}
+    assert result.figures["a-r1-1"].unclustered == 1
+    assert result.unclustered_covered == frozenset({"u1", "u2"})
+    assert "u1" not in result.covered
+
+
+@define
+class DownDecider(Decider[DeciderConfig]):
+    """Decider whose every call fails, as when its server is unreachable."""
+
+    def decide(self, state: str, question: Question) -> Decision:
+        raise DecisionFailed("ConnectError: connection refused")
+
+
+def test_a_stage_with_too_many_failed_decisions_stops_the_scope():
+    with pytest.raises(DecisionsFailedError, match="12 of 12 System 1 decisions"):
+        _name_scoped(
+            _scoped(NEIGHBOURS),
+            decider=DownDecider(DeciderConfig(kind="down")),
+            max_failed_share=0.02,
+        )

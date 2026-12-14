@@ -68,3 +68,15 @@ def test_cluster_larger_than_one_block_gives_the_families_of_one_block():
 
     assert blocked == whole
     assert len(whole) < 30
+
+
+def test_messages_outside_clusters_join_only_on_equal_normalised_texts():
+    texts = {"m2": "Bread  is dear", "m1": "bread is dear", "m3": "", "m4": ""}
+
+    found = families.group_texts(list(texts), texts)
+
+    assert found == (
+        families.Family("m1", ("m1", "m2")),
+        families.Family("m3", ("m3",)),
+        families.Family("m4", ("m4",)),
+    )

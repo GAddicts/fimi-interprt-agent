@@ -129,7 +129,7 @@ def test_response_without_probabilities_fails():
         systemone.parse(payload, QUESTION)
 
 
-def _decider_answering(handler):
+def _decider_answering(handler, pauses=None):
     decider = systemone.SystemoneDecider(
         systemone.SystemoneDeciderConfig(kind="systemone", model="m")
     )
@@ -137,6 +137,8 @@ def _decider_answering(handler):
     decider._client = httpx.Client(
         base_url="http://fake", transport=httpx.MockTransport(handler)
     )
+    # A test never waits: each pause is kept instead.
+    decider._sleep = (pauses if pauses is not None else []).append
     return decider
 
 
@@ -178,6 +180,53 @@ def test_decide_on_transport_error_fails():
 
     with pytest.raises(DecisionFailed, match="ConnectError"):
         _decider_answering(handler).decide(STATE, QUESTION)
+
+
+def test_a_transient_failure_is_retried_after_growing_pauses():
+    replies = iter(
+        [
+            httpx.ConnectError("refused"),
+            httpx.ReadTimeout("slow"),
+            httpx.Response(503, text="busy"),
+            httpx.Response(200, json=RECORDED_REPLY),
+        ]
+    )
+    pauses = []
+
+    def handler(request):
+        reply = next(replies)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    decision = _decider_answering(handler, pauses).decide(STATE, QUESTION)
+
+    assert decision.answer == "states"
+    assert pauses == [4.0, 8.0, 16.0]
+
+
+def test_a_transient_failure_after_every_retry_fails_with_its_reason():
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(502, text="bad gateway")
+
+    with pytest.raises(DecisionFailed, match="HTTP 502"):
+        _decider_answering(handler).decide(STATE, QUESTION)
+    assert len(calls) == 5
+
+
+def test_a_client_error_reply_is_not_retried():
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(400, json=RECORDED_TOO_LONG)
+
+    with pytest.raises(DecisionFailed, match="HTTP 400"):
+        _decider_answering(handler).decide(STATE, QUESTION)
+    assert len(calls) == 1
 
 
 def test_decide_all_asks_every_question_in_one_call_keyed_by_position():

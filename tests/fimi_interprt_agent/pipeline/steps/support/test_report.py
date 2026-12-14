@@ -27,6 +27,7 @@ def test_every_member_of_a_family_gets_its_representatives_verdict(tmp_path):
         "disputes",
         "passage_start",
         "passage_end",
+        "in_cluster",
     ]
     assert [(r["message_id"], r["verdict"], r["passage_end"]) for r in rows] == [
         ("r", "states", 4),

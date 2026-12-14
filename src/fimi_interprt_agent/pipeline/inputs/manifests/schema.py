@@ -15,6 +15,10 @@ class _Part(BaseModel):
 class MessagesPart(_Part):
     """The messages table; `cluster_column` is null for a message in no cluster.
 
+    A message in no cluster still belongs to the run: `place-clusters` gives it a
+    topic and `name-clusters` compares it with the narratives selected for that
+    topic, but it never shapes a cluster's placement or its narratives. A
+    clustering tool's noise label, such as HDBSCAN's -1, is written as null.
     `source_column`, `time_column` and `url_column` name the columns with a
     message's channel, posting time and link; None when the table has none.
     """

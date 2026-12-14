@@ -5,12 +5,13 @@ The wire format is checked against vLLM 0.35.0 serving `baselabs/elephant-1`
 """
 
 import threading
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import httpx
 from attrs import define, evolve, field
-from pydantic import PositiveFloat
+from pydantic import Field, NonNegativeInt, PositiveFloat
 
 from fimi_interprt_agent.pipeline.models.decisions.base import (
     Decider,
@@ -29,6 +30,16 @@ class SystemoneDeciderConfig(DeciderConfig):
     base_url: str = "http://localhost:8000"
     model: str
     timeout_s: PositiveFloat = 30.0
+    retries: NonNegativeInt = Field(
+        default=4,
+        description="further tries of a call that failed on the network (no "
+        "connection, timeout, dropped connection) or got a 5xx reply; a 4xx reply "
+        "or a reply off the question is not retried",
+    )
+    retry_pause_s: PositiveFloat = Field(
+        default=4.0,
+        description="pause before the first retry, doubled before each next one",
+    )
 
 
 def request_body(state: str, question: Question, *, model: str) -> dict[str, Any]:
@@ -130,6 +141,7 @@ class SystemoneDecider(Decider[SystemoneDeciderConfig]):
 
     _client: httpx.Client | None = field(init=False, default=None)
     _lock: threading.Lock = field(init=False, factory=threading.Lock)
+    _sleep: Callable[[float], None] = field(init=False, default=time.sleep)
 
     def decide(self, state: str, question: Question) -> Decision:
         payload = self._post(request_body(state, question, model=self.config.model))
@@ -155,15 +167,37 @@ class SystemoneDecider(Decider[SystemoneDeciderConfig]):
         ]
 
     def _post(self, body: Mapping[str, Any]) -> Any:
+        """Return the reply's JSON, trying again after a transient failure.
+
+        A call that failed on the network or got a 5xx reply is tried up to
+        `retries` more times, with pauses that start at `retry_pause_s` and double.
+        """
+        for attempt in range(self.config.retries + 1):
+            try:
+                return self._post_once(body)
+            except _TransientError as err:
+                if attempt == self.config.retries:
+                    raise DecisionFailed(err.reason) from err
+                self._sleep(self.config.retry_pause_s * 2**attempt)
+        raise AssertionError("the retry loop returns or raises")
+
+    def _post_once(self, body: Mapping[str, Any]) -> Any:
         try:
             response = self._http().post("/v1/systemone", json=body)
-            if response.is_error:
-                raise DecisionFailed(
-                    f"HTTP {response.status_code}: {error_message(response)}"
-                )
-            return response.json()
+        except httpx.TransportError as err:
+            raise _TransientError(f"{type(err).__name__}: {err}") from err
         except httpx.HTTPError as err:
             raise DecisionFailed(f"{type(err).__name__}: {err}") from err
+        if response.is_server_error:
+            raise _TransientError(
+                f"HTTP {response.status_code}: {error_message(response)}"
+            )
+        if response.is_error:
+            raise DecisionFailed(
+                f"HTTP {response.status_code}: {error_message(response)}"
+            )
+        try:
+            return response.json()
         except ValueError as err:
             raise DecisionFailed(f"the reply is not JSON: {err}") from err
 
@@ -182,3 +216,11 @@ def _share(total: int, position: int, count: int) -> int:
     The parts are whole and sum to `total`; the first ones take the remainder.
     """
     return total // count + (position < total % count)
+
+
+class _TransientError(Exception):
+    """A call failed in a way that trying again may mend; `reason` says how."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason

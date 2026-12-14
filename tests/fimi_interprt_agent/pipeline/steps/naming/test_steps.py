@@ -3,6 +3,8 @@
 import numpy as np
 import pytest
 
+from nuikit.errors import ConfigError
+
 from fimi_interprt_agent.pipeline.models.writers.base import (
     WriteFailed,
     WriteRequest,
@@ -13,10 +15,11 @@ from fimi_interprt_agent.pipeline.steps.naming.steps import (
     NamingConfig,
     Placements,
     Prompt,
+    Scope,
     ScopeCluster,
 )
 from fimi_interprt_agent.pipeline.steps.sampling.families import Family
-from fimi_interprt_agent.pipeline.steps.support.steps import Unit
+from fimi_interprt_agent.pipeline.steps.support.steps import SupportConfig, Unit
 
 SETTINGS = NamingConfig(sample_size=4, candidates_per_cluster=2)
 PLACEMENTS = Placements(topics={"a": "t1", "b": "t1"}, on_topic=frozenset({"r1"}))
@@ -149,3 +152,72 @@ def test_attribution_retry_names_the_wording_found():
     assert again is not None
     assert 'contains "Propaganda"' in again.user
     assert steps.attribution_retry_request(request, ["Bread is dear."], phrases) is None
+
+
+CENTROIDS = {
+    "a": np.array([1.0, 0.0]),
+    "b": np.array([0.9, 0.1]),
+    "c": np.array([0.0, 1.0]),
+}
+
+
+def test_nearest_clusters_keep_the_k_most_similar_others():
+    assert steps.nearest_clusters(CENTROIDS, 1) == {
+        "a": ("b",),
+        "b": ("a",),
+        "c": ("b",),
+    }
+
+
+def test_nearest_clusters_at_or_above_all_others_keep_them_all_by_similarity():
+    assert steps.nearest_clusters(CENTROIDS, 2)["c"] == ("b", "a")
+    assert steps.nearest_clusters(CENTROIDS, 5)["c"] == ("b", "a")
+
+
+def test_nearest_clusters_without_a_limit_leave_every_cluster_the_whole_scope():
+    assert steps.nearest_clusters(CENTROIDS, None) == dict.fromkeys("abc")
+
+
+def _scope_of_three(neighbours) -> Scope:
+    clusters = tuple(
+        ScopeCluster(
+            cid,
+            tuple(Unit(f"{cid}{i}", (f"{cid}{i}",), cid) for i in range(size)),
+            (),
+            members=size,
+            neighbours=neighbours[cid],
+        )
+        for cid, size in (("a", 4), ("b", 2), ("c", 1))
+    )
+    return Scope("t", clusters, unclustered=(Unit("u0", ("u0",)),))
+
+
+def test_the_estimate_counts_stage_a_by_neighbourhood_and_bounds_the_rest():
+    scope = _scope_of_three({"a": ("b",), "b": ("a",), "c": ("b",)})
+    counts = {u.representative_id: 1 for u in (*scope.units, *scope.unclustered)}
+    naming = NamingConfig(candidates_per_cluster=2, rounds=1)
+
+    found = steps.estimate(
+        scope, counts, naming=naming, support=SupportConfig(min_gain=2)
+    )
+
+    # Neighbourhoods of 6, 6 and 3 texts; the cover picks at most 7 // 2 = 3 of 6.
+    assert (found.stage_a, found.stage_b, found.unclustered) == (2 * 15, 3 * 4, 3)
+
+
+def test_without_neighbourhoods_the_estimate_has_no_stage_b():
+    scope = _scope_of_three(dict.fromkeys("abc"))
+    counts = {u.representative_id: 1 for u in (*scope.units, *scope.unclustered)}
+
+    found = steps.estimate(
+        scope, counts, naming=NamingConfig(rounds=1), support=SupportConfig()
+    )
+
+    assert (found.stage_a, found.stage_b) == (3 * 3 * 7, 0)
+
+
+def test_an_estimate_above_the_limit_names_each_stage():
+    with pytest.raises(ConfigError, match=r"stage A 5.*stage B at most 6"):
+        steps.check_estimate(
+            steps.Estimate(5, 6, 0), settings=SupportConfig(max_decisions=10)
+        )

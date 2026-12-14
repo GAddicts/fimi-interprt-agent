@@ -79,12 +79,13 @@ class PlacementConfig(Schema):
 class MessageTopic:
     """System 1's topic answer for one member, given by its family's representative.
 
-    `status` is the representative's; `probabilities` is None unless it was
+    `cluster_id` is None for a message in no cluster. `status` is the
+    representative's; `probabilities` is None unless it was
     answered. `topic` is the topic with the largest probability, `other` left out;
     `on_topic` tells whether the largest answer of all is a topic.
     """
 
-    cluster_id: str
+    cluster_id: str | None
     message_id: str
     representative_id: str
     status: Status
@@ -188,9 +189,12 @@ class Summary:
     `system_one_only_share` is the share of clusters placed or dropped with no
     System 2 call; None for a run without clusters. `on_topic_share` is the share
     of answered member messages that are on a topic, None without one;
-    `on_topic_messages` counts those messages per topic. `decisions_per_s` is the
-    number of families System 1 read per second of reading them, None when no
-    time passed.
+    `on_topic_messages` counts those messages per topic. These figures, and
+    `members_read` and `families`, are of clusters' members only;
+    `unclustered_read` counts the messages in no cluster System 1 answered,
+    `unclustered_on_topic` those of them on a topic. `decisions_per_s` is the
+    number of families System 1 read, in a cluster or not, per second of reading
+    them, None when no time passed.
     """
 
     clusters: Mapping[str, int]
@@ -208,6 +212,8 @@ class Summary:
     output_tokens: int
     system_two_input_tokens: int
     system_two_output_tokens: int
+    unclustered_read: int = 0
+    unclustered_on_topic: int = 0
 
 
 def _other_answer(taxonomy: Taxonomy, *, fits: str) -> str:
@@ -322,7 +328,7 @@ def aggregate(decisions: Sequence[Decision], question: Question) -> Aggregate | 
 
 
 def message_topics(
-    cluster_id: str,
+    cluster_id: str | None,
     families: Sequence[Family],
     *,
     answers: Mapping[str, Answer],
@@ -443,8 +449,12 @@ def summarise(
     messages: Sequence[MessageTopic],
     *,
     read_elapsed_s: float,
+    unclustered: Sequence[MessageTopic] = (),
 ) -> Summary:
-    """Return a run's figures; `read_elapsed_s` is the time System 1 read members."""
+    """Return a run's figures; `read_elapsed_s` is the time System 1 read members.
+
+    `unclustered` holds the answers about messages in no cluster.
+    """
     outcomes = Counter(p.outcome for p in placements)
     topics = Counter(p.topic for p in placements if p.outcome == "placed")
     alone = sum(
@@ -453,6 +463,7 @@ def summarise(
     answered = [m for m in messages if m.probabilities is not None]
     on_topic = Counter(m.topic for m in answered if m.on_topic)
     families = sum(p.families for p in placements)
+    read = families + len({m.representative_id for m in unclustered})
     return Summary(
         clusters={outcome: outcomes[outcome] for outcome in _OUTCOMES},
         topics={topic: n for topic, n in sorted(topics.items()) if topic is not None},
@@ -464,11 +475,13 @@ def summarise(
         members_read=len(answered),
         families=families,
         read_elapsed_s=read_elapsed_s,
-        decisions_per_s=families / read_elapsed_s if read_elapsed_s > 0 else None,
+        decisions_per_s=read / read_elapsed_s if read_elapsed_s > 0 else None,
         system_one_calls=sum(p.system_one_calls for p in placements),
         system_two_calls=sum(p.system_two_calls for p in placements),
         input_tokens=sum(p.input_tokens for p in placements),
         output_tokens=sum(p.output_tokens for p in placements),
         system_two_input_tokens=sum(p.system_two_input_tokens for p in placements),
         system_two_output_tokens=sum(p.system_two_output_tokens for p in placements),
+        unclustered_read=sum(m.probabilities is not None for m in unclustered),
+        unclustered_on_topic=sum(m.on_topic for m in unclustered),
     )

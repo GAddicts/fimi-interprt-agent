@@ -12,11 +12,13 @@ System 2 is built, checked and called only with placement.ask_system_two=true; b
 default no key or System 2 setting is used.
 
 Writes runs/RUN_NAME/ with the resolved config, its provenance, placements.parquet,
-message_topics.parquet and summary.json.
+message_topics.parquet (messages in no cluster with a null cluster id, unless
+read_unclustered=false) and summary.json.
 """
 
 import logging
 import time
+from collections.abc import Sequence
 from typing import Any
 
 import click
@@ -35,6 +37,7 @@ from fimi_interprt_agent.pipeline.inputs.index import loading as index_loading
 from fimi_interprt_agent.pipeline.inputs.index import search
 from fimi_interprt_agent.pipeline.inputs.manifests import loading as manifest_loading
 from fimi_interprt_agent.pipeline.inputs.taxonomies import loading as taxonomy_loading
+from fimi_interprt_agent.pipeline.models.decisions import asking
 from fimi_interprt_agent.pipeline.models.decisions.base import (
     Decider,
     DeciderFactory,
@@ -105,6 +108,12 @@ def main(dict_cfg: DictConfig) -> None:
             duplicate_similarity=cfg.sampling.duplicate_similarity,
         )
 
+    reading: dict[str | None, Sequence[families.Family]] = {**found}
+    if cfg.read_unclustered:
+        alone = manifest_loading.unclustered(manifest)
+        if alone:
+            reading[None] = families.group_texts(alone, texts)
+
     run_dir = runs.start_run(
         cfg, name=cfg.run_name, runs_dir=paths.RUNS_DIR, repo=paths.ROOT
     )
@@ -113,9 +122,10 @@ def main(dict_cfg: DictConfig) -> None:
         "members_reading",
         clusters=len(cluster_ids),
         families=sum(len(f) for f in found.values()),
+        unclustered_families=len(reading.get(None, ())),
     )
     readings = loop.read_members(
-        found,
+        reading,
         texts,
         taxonomy=taxonomy,
         system_one=system_one,
@@ -124,6 +134,12 @@ def main(dict_cfg: DictConfig) -> None:
         concurrency=cfg.concurrency,
     )
     read_elapsed_s = time.perf_counter() - start_s
+    asking.check_failed(
+        sum(r.failed for r in readings.values()),
+        sum(r.calls for r in readings.values()),
+        phase="reading the topics of members and of messages in no cluster",
+        max_share=cfg.max_failed_share,
+    )
     placements = []
     for cid in cluster_ids:
         placement = loop.place_cluster(
@@ -146,7 +162,14 @@ def main(dict_cfg: DictConfig) -> None:
         )
         placements.append(placement)
     messages = [m for cid in cluster_ids for m in readings[cid].messages]
-    summary = report.write(placements, messages, run_dir, read_elapsed_s=read_elapsed_s)
+    unclustered = readings[None].messages if None in readings else ()
+    summary = report.write(
+        placements,
+        messages,
+        run_dir,
+        read_elapsed_s=read_elapsed_s,
+        unclustered=unclustered,
+    )
     elapsed_s = time.perf_counter() - start_s
     log.info(
         "place_clusters_finished",
@@ -158,9 +181,20 @@ def main(dict_cfg: DictConfig) -> None:
         elapsed_s=round(elapsed_s, 1),
     )
 
+    _echo(summary, read_elapsed_s=read_elapsed_s, elapsed_s=elapsed_s)
+    click.echo(f"results in {run_dir}")
+
+
+def _echo(summary: steps.Summary, *, read_elapsed_s: float, elapsed_s: float) -> None:
+    """Print the run's clusters by outcome, what System 1 read and what it cost."""
     outcomes = ", ".join(f"{n} {o}" for o, n in summary.clusters.items() if n)
-    click.echo(f"{len(placements)} clusters: {outcomes}")
+    click.echo(f"{sum(summary.clusters.values())} clusters: {outcomes}")
     click.echo(f"unsure clusters: {summary.clusters['unsure']}")
+    if summary.unclustered_read:
+        click.echo(
+            f"messages in no cluster: {summary.unclustered_read} answered, "
+            f"{summary.unclustered_on_topic} on a topic"
+        )
     alone = summary.system_one_only_share
     on_topic = summary.on_topic_share
     click.echo(
@@ -181,7 +215,6 @@ def main(dict_cfg: DictConfig) -> None:
         f"calls, {summary.input_tokens} input and {summary.output_tokens} output "
         f"tokens, {elapsed_s:.0f} s"
     )
-    click.echo(f"results in {run_dir}")
 
 
 def _check_decider(

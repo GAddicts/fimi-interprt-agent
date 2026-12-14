@@ -172,6 +172,23 @@ def test_a_candidate_neither_picked_nor_redundant_is_reviewed_for_low_gain():
     assert judged["half"] == Judgement("review", "low_gain")
 
 
+def test_a_candidate_outside_the_selectable_ones_is_never_selected():
+    support = {"kept": _families("k", 6), "other": _families("o", 6)}
+
+    judged = steps.judge(
+        ["kept", "other"],
+        support,
+        families=20,
+        settings=SETTINGS,
+        selectable={"kept"},
+    )
+
+    assert judged == {
+        "kept": Judgement("selected"),
+        "other": Judgement("review", "low_gain"),
+    }
+
+
 def test_ten_of_twenty_families_is_not_too_broad():
     support = {"half": _families("h", 10)}
 
@@ -209,3 +226,27 @@ def test_figures_count_families_messages_clusters_sources_and_earliest_time():
     )
     without = steps.figures(assignments, units, info, families=4, with_sources=False)
     assert without.sources is None
+
+
+def test_figures_count_texts_in_no_cluster_as_support_but_not_in_the_share():
+    units = {"r1": Unit("r1", ("r1",), "c1"), "u1": Unit("u1", ("u1", "u2"))}
+    assignments = [
+        steps.assignment_of(
+            "n", rep, [(Passage(0, 1), _answer(0.9))], settings=SETTINGS
+        )
+        for rep in units
+    ]
+
+    found = steps.figures(assignments, units, {}, families=4, with_sources=False)
+
+    assert (found.families, found.unclustered, found.messages) == (2, 1, 3)
+    assert (found.clusters, found.share) == (1, 0.25)
+
+
+def test_a_texts_failed_passages_are_counted_apart_from_those_asked():
+    failed = Answer("failed", None, "timeout", 0.0)
+    answers = [(Passage(0, 1), _answer(0.9)), (Passage(1, 2), failed)]
+
+    found = steps.assignment_of("n", "m", answers, settings=SETTINGS)
+
+    assert (found.verdict, found.decisions, found.failed) == ("states", 2, 1)

@@ -76,13 +76,47 @@ def test_placements_keep_clusters_with_a_topic_and_their_on_topic_members(
     write_table(
         tmp_path,
         "message_topics",
-        {"message_id": ["m1", "m2"], "on_topic": [True, False]},
+        {
+            "cluster_id": ["a", "a", None, None, None, None],
+            "message_id": ["m1", "m2", "u1", "u2", "u3", "u4"],
+            "representative_id": ["m1", "m2", "u1", "u1", "u3", "u4"],
+            "topic": ["t1", "t1", "t1", "t1", "t2", "t2"],
+            "on_topic": [True, False, True, True, True, False],
+        },
     )
 
     found = report.read_placements(tmp_path)
 
     assert dict(found.topics) == {"a": "t1", "c": "t2"}
     assert found.on_topic == frozenset({"m1"})
+
+
+def test_placements_group_on_topic_texts_in_no_cluster_by_topic_and_family(
+    tmp_path, write_table
+):
+    write_table(
+        tmp_path,
+        "placements",
+        {"cluster_id": ["a"], "outcome": ["placed"], "topic": ["t1"]},
+    )
+    write_table(
+        tmp_path,
+        "message_topics",
+        {
+            "cluster_id": [None, None, None, None],
+            "message_id": ["u1", "u2", "u3", "u4"],
+            "representative_id": ["u1", "u1", "u3", "u4"],
+            "topic": ["t1", "t1", "t2", "t2"],
+            "on_topic": [True, True, True, False],
+        },
+    )
+
+    found = report.read_placements(tmp_path)
+
+    assert dict(found.unclustered) == {
+        "t1": (Unit("u1", ("u1", "u2")),),
+        "t2": (Unit("u3", ("u3",)),),
+    }
 
 
 def test_a_folder_without_placements_is_refused(tmp_path):
@@ -108,7 +142,7 @@ def _result() -> ScopeResult:
         candidates=(candidate,),
         assignments=(states, other),
         judgements={"a-r1-1": Judgement("selected")},
-        figures={"a-r1-1": Figures(1, 2, 0, 1, None, None, 0.5)},
+        figures={"a-r1-1": Figures(1, 0, 2, 0, 1, None, None, 0.5)},
         proposals=(Proposal("a", 1, "proposed", ("a-r1-1",)),),
         trace=(trace,),
         assign_elapsed_s=2.0,
@@ -135,6 +169,7 @@ def test_a_run_writes_its_tables_and_coverage_by_family_and_by_message(tmp_path)
         "reason",
         "covered_by",
         "families",
+        "unclustered",
         "messages",
         "disputing",
         "clusters",

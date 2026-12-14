@@ -1,7 +1,7 @@
-"""Duplicate families inside one cluster: equal texts or near-identical vectors."""
+"""Duplicate families: equal texts or, inside one cluster, near-identical vectors."""
 
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 
 import numpy as np
 from attrs import frozen
@@ -76,6 +76,24 @@ def group(
         for rows in groups.values()
     ]
     return tuple(sorted(families, key=lambda family: family.representative))
+
+
+def group_texts(ids: Sequence[str], texts: Mapping[str, str]) -> tuple[Family, ...]:
+    """Return families of messages whose normalised texts are equal, by representative.
+
+    For messages outside any cluster, where no similarity is computed; an empty
+    text stays alone. The representative is the smallest id.
+    """
+    groups: dict[str, list[str]] = {}
+    for message_id in sorted(ids):
+        key = normalise(texts[message_id]) or f"\0{message_id}"
+        groups.setdefault(key, []).append(message_id)
+    return tuple(
+        sorted(
+            (Family(members[0], tuple(members)) for members in groups.values()),
+            key=lambda family: family.representative,
+        )
+    )
 
 
 def top_similarity(

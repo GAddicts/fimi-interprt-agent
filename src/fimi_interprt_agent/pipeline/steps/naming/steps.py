@@ -8,10 +8,12 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Literal, Self
 
 import numpy as np
-from attrs import frozen
+from attrs import field, frozen
+from numpy.typing import NDArray
 from pydantic import Field, NonNegativeInt, PositiveInt, model_validator
 
 from nuikit.config import Schema
+from nuikit.errors import ConfigError
 
 from fimi_interprt_agent.pipeline.models.decisions.asking import Status
 from fimi_interprt_agent.pipeline.models.writers.base import (
@@ -27,11 +29,13 @@ from fimi_interprt_agent.pipeline.steps.support.steps import (
     Candidate,
     Figures,
     Judgement,
+    SupportConfig,
     Unit,
 )
 
 type RoundStatus = Literal["proposed", "refused", "failed", "budget", "too_few"]
 type Retry = Literal["length", "attribution"]
+type Stage = Literal["stage_a", "stage_b", "unclustered"]
 
 _CLAIMS_SCHEMA: Mapping[str, Any] = {
     "type": "object",
@@ -128,35 +132,158 @@ class Placements:
 
     `topics` maps each cluster to keep to its topic; a cluster it lacks was
     dropped. `on_topic` holds the member messages whose own answer is a topic.
+    `unclustered` maps a topic to the families of texts in no cluster whose own
+    answer is that topic.
     """
 
     topics: Mapping[str, str]
     on_topic: frozenset[str]
+    unclustered: Mapping[str, tuple[Unit, ...]] = field(factory=dict)
 
 
 @frozen
 class ScopeCluster:
     """One cluster of a scope: the families read and the reading set in scope.
 
-    `members` counts all its member messages, read or not.
+    `members` counts all its member messages, read or not. `neighbours` are the
+    other clusters of the scope whose texts its candidates are first compared
+    with; None: all of them.
     """
 
     cluster_id: str
     units: tuple[Unit, ...]
     reading: tuple[str, ...]
     members: int
+    neighbours: tuple[str, ...] | None = None
 
 
 @frozen
 class Scope:
-    """Clusters whose texts are assigned against the candidates of them all."""
+    """Clusters whose texts are assigned against the candidates of them all.
+
+    `unclustered` holds the families in no cluster that are compared with the
+    scope's selected narratives at the end.
+    """
 
     id: str
     clusters: tuple[ScopeCluster, ...]
+    unclustered: tuple[Unit, ...] = ()
 
     @property
     def units(self) -> tuple[Unit, ...]:
         return tuple(u for c in self.clusters for u in c.units)
+
+    def neighbourhood(self, cluster_id: str) -> tuple[Unit, ...]:
+        """Return the units a candidate of `cluster_id` is first compared with."""
+        cluster = next(c for c in self.clusters if c.cluster_id == cluster_id)
+        if cluster.neighbours is None:
+            return self.units
+        kept = {cluster_id, *cluster.neighbours}
+        return tuple(u for c in self.clusters if c.cluster_id in kept for u in c.units)
+
+
+def nearest_clusters(
+    centroids: Mapping[str, NDArray[np.floating]], k: int | None
+) -> dict[str, tuple[str, ...] | None]:
+    """Return, per cluster, the `k` others whose unit centroids are most similar.
+
+    Ties go to the smaller id. None: no limit, every cluster with all the others.
+    """
+    ids = sorted(centroids)
+    if k is None:
+        return dict.fromkeys(ids)
+    if not ids:
+        return {}
+    matrix = np.stack([np.asarray(centroids[i], dtype=np.float64) for i in ids])
+    similarity = matrix @ matrix.T
+    found: dict[str, tuple[str, ...] | None] = {}
+    for row, cid in enumerate(ids):
+        others = sorted(
+            (j for j in range(len(ids)) if j != row),
+            key=lambda j: (-similarity[row, j], ids[j]),
+        )
+        found[cid] = tuple(ids[j] for j in others[:k])
+    return found
+
+
+@frozen
+class StageDecisions:
+    """System 1 decisions by stage.
+
+    `stage_a` compares candidates with their neighbourhoods, `stage_b` the picked
+    ones with the rest of their scope, `unclustered` the selected ones with the
+    texts in no cluster.
+    """
+
+    stage_a: int = 0
+    stage_b: int = 0
+    unclustered: int = 0
+
+
+@frozen
+class Estimate:
+    """The System 1 decisions a run may need, by stage.
+
+    `stage_a` counts every candidate a cluster may propose against its
+    neighbourhood's passages; `stage_b` and `unclustered` are upper bounds, from
+    the most candidates the cover can pick.
+    """
+
+    stage_a: int
+    stage_b: int
+    unclustered: int
+
+    @property
+    def total(self) -> int:
+        return self.stage_a + self.stage_b + self.unclustered
+
+
+def estimate(
+    scope: Scope,
+    passage_counts: Mapping[str, int],
+    *,
+    naming: NamingConfig,
+    support: SupportConfig,
+) -> Estimate:
+    """Return the decisions one scope may need; `passage_counts` maps each unit's.
+
+    A cluster proposes at most `candidates_per_cluster` per round. The cover picks
+    at most one candidate per `min_gain` families, and never more than there are
+    candidates; each picked one is then compared with the passages outside the
+    smallest neighbourhood and with those of the texts in no cluster.
+    """
+    per_cluster = naming.candidates_per_cluster * naming.rounds
+
+    def count(units: Sequence[Unit]) -> int:
+        return sum(passage_counts[u.representative_id] for u in units)
+
+    whole = count(scope.units)
+    near = [count(scope.neighbourhood(c.cluster_id)) for c in scope.clusters]
+    picks = per_cluster * len(scope.clusters)
+    if support.min_gain > 0:
+        picks = min(picks, int(len(scope.units) // support.min_gain))
+    return Estimate(
+        stage_a=per_cluster * sum(near),
+        stage_b=picks * (whole - min(near, default=whole)),
+        unclustered=picks * count(scope.unclustered),
+    )
+
+
+def check_estimate(found: Estimate, *, settings: SupportConfig) -> None:
+    """Refuse a run whose estimate of decisions exceeds `max_decisions`.
+
+    Raises:
+        ConfigError: The estimate is above the limit.
+    """
+    if found.total > settings.max_decisions:
+        raise ConfigError(
+            f"about {found.total} System 1 decisions may be needed (stage A "
+            f"{found.stage_a}, counted for every candidate a cluster may propose; "
+            f"stage B at most {found.stage_b}; texts in no cluster at most "
+            f"{found.unclustered}), above support.max_decisions "
+            f"({settings.max_decisions}); raise support.max_decisions, lower "
+            "support.scope_neighbours or read fewer texts or clusters"
+        )
 
 
 def version_of(content: bytes) -> str:
@@ -410,8 +537,8 @@ class Proposal:
 class ScopeResult:
     """A named scope: candidates, their verdicts and judgements, and the calls made.
 
-    `families` counts the units read; `assign_elapsed_s` is the time System 1
-    took over the scope's assignments.
+    `assign_elapsed_s` is the time System 1 took over the scope's assignments;
+    `decisions` counts its decisions by stage.
     """
 
     scope: Scope
@@ -422,10 +549,19 @@ class ScopeResult:
     proposals: tuple[Proposal, ...]
     trace: tuple[TraceRecord, ...]
     assign_elapsed_s: float
+    decisions: StageDecisions = StageDecisions()
 
     @property
     def covered(self) -> frozenset[str]:
-        """Return the representatives some selected candidate is supported by."""
+        """Return the representatives in a cluster some selected candidate covers."""
+        return self._covered() & {u.representative_id for u in self.scope.units}
+
+    @property
+    def unclustered_covered(self) -> frozenset[str]:
+        """Return the representatives in no cluster some selected candidate covers."""
+        return self._covered() & {u.representative_id for u in self.scope.unclustered}
+
+    def _covered(self) -> frozenset[str]:
         selected = {c for c, j in self.judgements.items() if j.status == "selected"}
         return frozenset(
             a.representative_id
@@ -482,8 +618,11 @@ class Summary:
 
     `family_coverage` is the share of families read that some selected narrative
     is supported by; `message_coverage` the share of all member messages of the
-    clusters named, dropped ones included, in those families. None when the
-    denominator is 0. `decisions_per_s` is over the time System 1 assigned.
+    clusters named, dropped ones included, in those families. Both count texts in
+    a cluster only; `unclustered_read` counts the families in no cluster read and
+    `unclustered_coverage` the share of them a selected narrative covers. None
+    when the denominator is 0. `decisions_by_stage` splits `decisions`;
+    `decisions_per_s` is over the time System 1 assigned.
     """
 
     scopes: int
@@ -495,10 +634,13 @@ class Summary:
     review_reasons: Mapping[str, int]
     rounds: Mapping[str, int]
     median_cluster_coverage: float | None
+    unclustered_read: int
+    unclustered_coverage: float | None
     writer_calls: int
     writer_input_tokens: int
     writer_output_tokens: int
     decisions: int
+    decisions_by_stage: StageDecisions
     decisions_unanswered: int
     decider_input_tokens: int
     decider_output_tokens: int
@@ -532,6 +674,8 @@ def summarise(
     decisions = sum(a.decisions for a in assignments)
     shares = [c.covered_share for c in clusters if c.scope is not None]
     statuses = Counter(j.status for j in judged)
+    unclustered = sum(len(r.scope.unclustered) for r in results)
+    unclustered_covered = sum(len(r.unclustered_covered) for r in results)
     return Summary(
         scopes=len(results),
         clusters_read=sum(len(r.scope.clusters) for r in results),
@@ -551,10 +695,19 @@ def summarise(
             if any(s is not None for s in shares)
             else None
         ),
+        unclustered_read=unclustered,
+        unclustered_coverage=(
+            unclustered_covered / unclustered if unclustered else None
+        ),
         writer_calls=len(trace),
         writer_input_tokens=sum(t.input_tokens for t in trace),
         writer_output_tokens=sum(t.output_tokens for t in trace),
         decisions=decisions,
+        decisions_by_stage=StageDecisions(
+            stage_a=sum(r.decisions.stage_a for r in results),
+            stage_b=sum(r.decisions.stage_b for r in results),
+            unclustered=sum(r.decisions.unclustered for r in results),
+        ),
         decisions_unanswered=sum(a.status != "answered" for a in assignments),
         decider_input_tokens=sum(a.input_tokens for a in assignments),
         decider_output_tokens=sum(a.output_tokens for a in assignments),

@@ -1,5 +1,6 @@
 """Asking many pairs keeps their order and turns refusals and failures into statuses."""
 
+import pytest
 from attrs import define
 
 from fimi_interprt_agent.pipeline.models.decisions import asking
@@ -66,3 +67,13 @@ def test_a_batch_refusal_or_failure_becomes_the_status_of_each_of_its_answers():
         ["failed"],
     ]
     assert answers[0][1].decision is not None
+
+
+def test_a_phase_above_the_failed_share_stops_with_its_counts():
+    with pytest.raises(asking.DecisionsFailedError, match="3 of 100 System 1"):
+        asking.check_failed(3, 100, phase="reading", max_share=0.02)
+
+
+def test_a_phase_at_the_failed_share_goes_on():
+    asking.check_failed(2, 100, phase="reading", max_share=0.02)
+    asking.check_failed(0, 0, phase="reading", max_share=0.0)

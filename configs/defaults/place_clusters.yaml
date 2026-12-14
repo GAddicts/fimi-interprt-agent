@@ -34,4 +34,6 @@ placement:
   with_examples: false  # true: a topic's answer in the topic questions gives its examples after its definition; on the measured run examples changed no result and made the question 2.5 times slower
 
 concurrency: 32  # System 1 calls at once
+max_failed_share: 0.02  # a run stops before writing results when more of one reading phase's System 1 decisions failed than this share
 limit_clusters: null  # place only the first N clusters by id; null: all
+read_unclustered: true  # true: System 1 also answers the topic question for every message in no cluster, whatever limit_clusters; it never changes a cluster's placement

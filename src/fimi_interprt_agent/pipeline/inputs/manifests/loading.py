@@ -133,6 +133,28 @@ def job_key(
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def unclustered(manifest: Manifest) -> tuple[str, ...]:
+    """Return the ids of the messages in no cluster, whose cluster id is null, sorted.
+
+    Raises:
+        DataError: The messages table lacks the id or cluster column.
+    """
+    part = manifest.messages
+    require_columns(part.path, [part.id_column, part.cluster_column])
+    table = pq.read_table(part.path, columns=[part.id_column, part.cluster_column])
+    return tuple(
+        sorted(
+            str(message_id)
+            for message_id, cluster in zip(
+                table.column(part.id_column).to_pylist(),
+                table.column(part.cluster_column).to_pylist(),
+                strict=True,
+            )
+            if cluster is None
+        )
+    )
+
+
 def require_columns(path: Path, columns: Sequence[str]) -> None:
     """Check that the parquet table `path` has every one of `columns`.
 

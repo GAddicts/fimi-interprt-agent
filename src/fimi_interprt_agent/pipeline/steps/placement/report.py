@@ -61,10 +61,13 @@ def write(
     run_dir: Path,
     *,
     read_elapsed_s: float,
+    unclustered: Sequence[MessageTopic] = (),
 ) -> steps.Summary:
     """Write placements, members' topics and summary into `run_dir`; return the summary.
 
-    `read_elapsed_s` is the time System 1 took to read the members.
+    `read_elapsed_s` is the time System 1 took to read the members. `unclustered`
+    holds the answers about messages in no cluster, written with a null cluster id
+    after the members'.
     """
     rows = [asdict(placement) for placement in placements]
     pq.write_table(
@@ -82,13 +85,15 @@ def write(
             "other_probability": m.other_probability,
             "status": m.status,
         }
-        for m in messages
+        for m in (*messages, *unclustered)
     ]
     pq.write_table(
         pa.Table.from_pylist(message_rows, schema=_MESSAGE_TOPICS_SCHEMA),
         run_dir / _MESSAGE_TOPICS_FILE,
     )
-    summary = steps.summarise(placements, messages, read_elapsed_s=read_elapsed_s)
+    summary = steps.summarise(
+        placements, messages, read_elapsed_s=read_elapsed_s, unclustered=unclustered
+    )
     text = json.dumps(asdict(summary), ensure_ascii=False, indent=2)
     (run_dir / _SUMMARY_FILE).write_text(text + "\n", encoding="utf-8")
     return summary

@@ -33,42 +33,61 @@ def assign(
     call that asks up to `narratives_per_request` candidates at once; calls share
     one pool of `concurrency`.
     """
-    if not candidates or not units:
-        return []
-    split = {
-        u.representative_id: passages.split(
-            texts[u.representative_id], passage_chars=settings.passage_chars
-        )
-        for u in units
-    }
-    questions = [states_question(c.sentence) for c in candidates]
+    return assign_groups(
+        [(candidates, units)],
+        texts,
+        decider=decider,
+        settings=settings,
+        concurrency=concurrency,
+    )
+
+
+def assign_groups(
+    groups: Sequence[tuple[Sequence[Candidate], Sequence[Unit]]],
+    texts: Mapping[str, str],
+    *,
+    decider: Decider[Any],
+    settings: AssignConfig,
+    concurrency: int,
+) -> list[Assignment]:
+    """Return, group by group, the verdict of each group's units on its candidates.
+
+    Within a group the order is by candidate, then unit. The calls of all groups
+    share one pool of `concurrency`, as in `assign`.
+    """
     size = settings.narratives_per_request
-    chunks = [
-        range(i, min(i + size, len(candidates)))
-        for i in range(0, len(candidates), size)
-    ]
-    calls: list[tuple[str, Passage, range]] = [
-        (u.representative_id, passage, chunk)
-        for u in units
-        for passage in split[u.representative_id]
-        for chunk in chunks
-    ]
+    split: dict[str, Sequence[Passage]] = {}
+    calls: list[tuple[int, str, Passage, range]] = []
+    for g, (candidates, units) in enumerate(groups):
+        chunks = [
+            range(i, min(i + size, len(candidates)))
+            for i in range(0, len(candidates), size)
+        ]
+        for u in units:
+            rep = u.representative_id
+            if rep not in split:
+                split[rep] = passages.split(
+                    texts[rep], passage_chars=settings.passage_chars
+                )
+            calls.extend((g, rep, p, chunk) for p in split[rep] for chunk in chunks)
+    questions = [[states_question(c.sentence) for c in cs] for cs, _ in groups]
     batches: list[tuple[str, Sequence[Question]]] = [
-        (texts[rep][p.start : p.end], [questions[i] for i in chunk])
-        for rep, p, chunk in calls
+        (texts[rep][p.start : p.end], [questions[g][i] for i in chunk])
+        for g, rep, p, chunk in calls
     ]
     replies = asking.ask_batches(decider, batches, concurrency=concurrency)
-    found: dict[tuple[int, str], list[tuple[Passage, Answer]]] = {}
-    for (rep, passage, chunk), answers in zip(calls, replies, strict=True):
+    found: dict[tuple[int, int, str], list[tuple[Passage, Answer]]] = {}
+    for (g, rep, passage, chunk), answers in zip(calls, replies, strict=True):
         for i, answer in zip(chunk, answers, strict=True):
-            found.setdefault((i, rep), []).append((passage, answer))
+            found.setdefault((g, i, rep), []).append((passage, answer))
     return [
         steps.assignment_of(
             candidate.id,
             u.representative_id,
-            found[(i, u.representative_id)],
+            found[(g, i, u.representative_id)],
             settings=settings,
         )
+        for g, (candidates, units) in enumerate(groups)
         for i, candidate in enumerate(candidates)
         for u in units
     ]

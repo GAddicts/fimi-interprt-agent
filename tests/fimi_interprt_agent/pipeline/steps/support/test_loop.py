@@ -101,3 +101,28 @@ def test_narratives_are_asked_in_batches_of_narratives_per_request():
 
     assert sorted(decider.batch_sizes) == [1, 2, 2]
     assert [a.narrative_id for a in found if a.supports] == ["n3"]
+
+
+def test_each_group_asks_only_its_own_units_about_its_own_candidates():
+    texts = {"r1": "bread", "r2": "milk"}
+    decider = _decider()
+
+    found = loop.assign_groups(
+        [
+            ([Candidate("n1", "bread", "s")], [Unit("r1", ("r1",))]),
+            (
+                [Candidate("n2", "milk", "s")],
+                [Unit("r1", ("r1",)), Unit("r2", ("r2",))],
+            ),
+        ],
+        texts,
+        decider=decider,
+        settings=SupportConfig(),
+        concurrency=2,
+    )
+
+    assert [(a.narrative_id, a.representative_id, a.verdict) for a in found] == [
+        ("n1", "r1", "states"),
+        ("n2", "r1", "unrelated"),
+        ("n2", "r2", "states"),
+    ]

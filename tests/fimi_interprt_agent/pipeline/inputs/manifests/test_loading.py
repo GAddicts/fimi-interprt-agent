@@ -57,6 +57,12 @@ def test_manifest_round_trips_through_write_and_read(tmp_path):
     assert written["messages"]["path"] == "messages.parquet"
 
 
+def test_a_message_with_a_null_cluster_id_is_in_no_cluster(tmp_path):
+    manifest = loading.read(_make_run(tmp_path), root=tmp_path)
+
+    assert loading.unclustered(manifest) == ("b",)
+
+
 def test_source_time_and_url_columns_round_trip(tmp_path):
     raw = _manifest_dict()
     raw["messages"] |= {

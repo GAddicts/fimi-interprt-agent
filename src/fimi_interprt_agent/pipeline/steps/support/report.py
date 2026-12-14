@@ -30,6 +30,7 @@ _ASSIGNMENTS_SCHEMA = pa.schema(
         ("disputes", pa.float64()),
         ("passage_start", pa.int64()),
         ("passage_end", pa.int64()),
+        ("in_cluster", pa.bool_()),
     ]
 )
 
@@ -96,11 +97,15 @@ def write_assignments(
     assignments: Sequence[Assignment],
     members: Mapping[str, Sequence[str]],
     path: Path,
+    *,
+    in_cluster: Mapping[str, bool] | None = None,
 ) -> None:
     """Write one row per narrative and member message, with its family's verdict.
 
     `members` maps each representative to its family's members; the passage
-    offsets are those of the representative's text.
+    offsets are those of the representative's text. `in_cluster` tells of each
+    representative whether its family is in a cluster; None leaves the column
+    null.
     """
     rows = [
         {
@@ -113,6 +118,9 @@ def write_assignments(
             "disputes": a.disputes,
             "passage_start": a.passage.start if a.passage else None,
             "passage_end": a.passage.end if a.passage else None,
+            "in_cluster": (
+                None if in_cluster is None else in_cluster[a.representative_id]
+            ),
         }
         for a in assignments
         for member in members[a.representative_id]

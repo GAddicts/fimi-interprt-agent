@@ -1,11 +1,11 @@
 """Support of candidate narratives: verdicts, the greedy cover, statuses and figures."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Literal
 
 from attrs import frozen
-from pydantic import Field, NonNegativeFloat, PositiveInt
+from pydantic import Field, NonNegativeFloat, NonNegativeInt, PositiveInt
 
 from nuikit.config import Schema
 from nuikit.errors import ConfigError
@@ -92,6 +92,13 @@ class SupportConfig(AssignConfig):
         description="provisional; a candidate supported by more than this share "
         "of its scope's families is kept for review as too_broad, never selected",
     )
+    scope_neighbours: NonNegativeInt | None = Field(
+        default=5,
+        description="provisional; a candidate is first compared only with the texts "
+        "of its own cluster and of this many clusters of its topic with the most "
+        "similar centroids, and with the rest of the topic once the cover picks it; "
+        "null: every candidate with the whole topic at once",
+    )
 
 
 @frozen
@@ -123,7 +130,8 @@ class Assignment:
     """A text's verdict on one narrative, from its passage most likely to state it.
 
     `status` is `answered` when any passage was; `verdict`, the probabilities and
-    `passage` are None otherwise. `decisions` counts the passages asked.
+    `passage` are None otherwise. `decisions` counts the passages asked, `failed`
+    those whose call failed.
     """
 
     narrative_id: str
@@ -136,6 +144,7 @@ class Assignment:
     decisions: int
     input_tokens: int
     output_tokens: int
+    failed: int = 0
 
     @property
     def supports(self) -> bool:
@@ -151,14 +160,21 @@ def passage_count(
     units: Sequence[Unit], texts: Mapping[str, str], *, settings: AssignConfig
 ) -> int:
     """Return the number of passages of the units' texts."""
-    return sum(
-        len(
+    return sum(passage_counts(units, texts, settings=settings).values())
+
+
+def passage_counts(
+    units: Sequence[Unit], texts: Mapping[str, str], *, settings: AssignConfig
+) -> dict[str, int]:
+    """Return the number of passages of each unit's text, by representative."""
+    return {
+        u.representative_id: len(
             passages.split(
                 texts[u.representative_id], passage_chars=settings.passage_chars
             )
         )
         for u in units
-    )
+    }
 
 
 def check_decisions(estimate: int, *, settings: AssignConfig) -> None:
@@ -192,6 +208,7 @@ def assignment_of(
     answered = [(p, a.decision) for p, a in answers if a.decision is not None]
     tokens_in = sum(d.input_tokens for _, d in answered)
     tokens_out = sum(d.output_tokens for _, d in answered)
+    failed = sum(a.status == "failed" for _, a in answers)
     if not answered:
         refused = any(a.status == "refused" for _, a in answers)
         status: Status = "refused" if refused else "failed"
@@ -206,6 +223,7 @@ def assignment_of(
             decisions=len(answers),
             input_tokens=0,
             output_tokens=0,
+            failed=failed,
         )
     passage, best = max(answered, key=lambda pair: pair[1].probabilities["states"])
     verdict: Verdict = "unrelated"
@@ -224,6 +242,7 @@ def assignment_of(
         decisions=len(answers),
         input_tokens=tokens_in,
         output_tokens=tokens_out,
+        failed=failed,
     )
 
 
@@ -245,11 +264,13 @@ def select(
     *,
     families: int,
     settings: SupportConfig,
+    selectable: Collection[str] | None = None,
 ) -> list[str]:
     """Return the candidates a greedy cover picks, in pick order.
 
     Only candidates with at least `min_support_texts` and at most `generic_share`
-    of the scope's `families` take part. Each step picks the largest gain, the
+    of the scope's `families` take part, and of those only the `selectable` ones;
+    None: all. Each step picks the largest gain, the
     families it covers anew minus `overlap_penalty` times those already covered;
     ties go to the larger support, then to the earlier candidate. The cover stops
     when the best gain is below `min_gain`.
@@ -258,6 +279,7 @@ def select(
         c
         for c in candidates
         if _eligible(len(support.get(c, frozenset())), families, settings)
+        and (selectable is None or c in selectable)
     ]
     covered: set[str] = set()
     picked: list[str] = []
@@ -307,8 +329,11 @@ def judge(
     *,
     families: int,
     settings: SupportConfig,
+    selectable: Collection[str] | None = None,
 ) -> dict[str, Judgement]:
     """Return the judgement of every candidate of one scope of `families` families.
+
+    Only `selectable` candidates can be selected; None: all.
 
     In order: no supporting family is `unsupported`; more than `generic_share`
     of the families is `review` as `too_broad`; picked by the cover is
@@ -316,7 +341,13 @@ def judge(
     ones is `redundant`; fewer than `min_support_texts` families is `review` as
     `low_support`; the rest added too little to be picked, `review` as `low_gain`.
     """
-    picked = select(candidates, support, families=families, settings=settings)
+    picked = select(
+        candidates,
+        support,
+        families=families,
+        settings=settings,
+        selectable=selectable,
+    )
     covered: set[str] = set().union(*(support[c] for c in picked))
     judged = {}
     for candidate in candidates:
@@ -353,11 +384,15 @@ class MessageInfo:
 class Figures:
     """A narrative's support in its scope.
 
-    `sources` is None when no source is known for any message, `earliest` when no
-    time is; `share` is of the scope's families, None for a scope without any.
+    `families` and `messages` count the supporting texts in a cluster and in none,
+    `unclustered` the supporting families in no cluster. `sources` is None when no
+    source is known for any message, `earliest` when no time is; `share` is of the
+    scope's families in a cluster, by those in a cluster, None for a scope without
+    any.
     """
 
     families: int
+    unclustered: int
     messages: int
     disputing: int
     clusters: int
@@ -386,14 +421,16 @@ def figures(
     sources = {i.source for i in known if i.source is not None}
     times = [i.time for i in known if i.time is not None]
     clusters = {u.cluster_id for u in supporting_units if u.cluster_id is not None}
+    clustered = sum(u.cluster_id is not None for u in supporting_units)
     return Figures(
         families=len(supporting_units),
+        unclustered=len(supporting_units) - clustered,
         messages=len(members),
         disputing=sum(a.verdict == "disputes" for a in assignments),
         clusters=len(clusters),
         sources=len(sources) if with_sources else None,
         earliest=min(times) if times else None,
-        share=len(supporting_units) / families if families else None,
+        share=clustered / families if families else None,
     )
 
 

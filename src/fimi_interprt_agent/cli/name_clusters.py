@@ -19,6 +19,7 @@ import click
 import hydra
 import rootutils
 import structlog
+from attrs import asdict, evolve
 from omegaconf import DictConfig
 
 from nuikit import runs, seeding
@@ -102,21 +103,44 @@ def main(dict_cfg: DictConfig) -> None:
         by_scope.setdefault(scope_id, []).append(
             ScopeCluster(cid, units, drawn.reading, len(search.members(index, cid)))
         )
-    scopes = [Scope(s, tuple(c)) for s, c in sorted(by_scope.items())]
+    scopes = []
+    for scope_id, scope_clusters in sorted(by_scope.items()):
+        nearest = steps.nearest_clusters(
+            {
+                c.cluster_id: search.centroid(index, c.cluster_id)
+                for c in scope_clusters
+            },
+            cfg.support.scope_neighbours,
+        )
+        scopes.append(
+            Scope(
+                scope_id,
+                tuple(
+                    evolve(c, neighbours=nearest[c.cluster_id]) for c in scope_clusters
+                ),
+                () if placements is None else placements.unclustered.get(scope_id, ()),
+            )
+        )
     if not any(scope.units for scope in scopes):
         raise DataError(
             f"no cluster of {cfg.manifest} has a member to read; check placements_dir "
             "or raise limit_clusters"
         )
-    per_cluster = cfg.naming.candidates_per_cluster * cfg.naming.rounds
-    estimate = sum(
-        support_steps.estimate_decisions(
-            per_cluster * len(scope.clusters),
-            support_steps.passage_count(scope.units, texts, settings=cfg.support),
-        )
-        for scope in scopes
+    counts = support_steps.passage_counts(
+        [u for scope in scopes for u in (*scope.units, *scope.unclustered)],
+        texts,
+        settings=cfg.support,
     )
-    support_steps.check_decisions(estimate, settings=cfg.support)
+    estimates = [
+        steps.estimate(scope, counts, naming=cfg.naming, support=cfg.support)
+        for scope in scopes
+    ]
+    estimate = steps.Estimate(
+        stage_a=sum(e.stage_a for e in estimates),
+        stage_b=sum(e.stage_b for e in estimates),
+        unclustered=sum(e.unclustered for e in estimates),
+    )
+    steps.check_estimate(estimate, settings=cfg.support)
     writer = WriterFactory.from_config(cfg.writer)
     decider = DeciderFactory.from_config(cfg.decider)
     first = next(scope.units[0] for scope in scopes if scope.units)
@@ -126,7 +150,13 @@ def main(dict_cfg: DictConfig) -> None:
         cfg, name=cfg.run_name, runs_dir=paths.RUNS_DIR, repo=paths.ROOT
     )
     start_s = time.perf_counter()
-    log.info("naming_started", scopes=len(scopes), decisions_at_most=estimate)
+    log.info(
+        "naming_started",
+        scopes=len(scopes),
+        stage_a_at_most=estimate.stage_a,
+        stage_b_at_most=estimate.stage_b,
+        unclustered_at_most=estimate.unclustered,
+    )
     results = []
     for scope in scopes:
         result = loop.name_scope(
@@ -141,13 +171,16 @@ def main(dict_cfg: DictConfig) -> None:
             with_sources=manifest.messages.source_column is not None,
             concurrency=cfg.concurrency,
             rngs=generators,
+            max_failed_share=cfg.max_failed_share,
         )
         log.info(
             "scope_named",
             scope=scope.id,
             clusters=len(scope.clusters),
             families=len(scope.units),
+            unclustered=len(scope.unclustered),
             candidates=len(result.candidates),
+            decisions=asdict(result.decisions),
         )
         results.append(result)
     scoped = {c.cluster_id: r for r in results for c in r.scope.clusters}
@@ -181,10 +214,18 @@ def _echo(summary: steps.Summary, run_dir: Path) -> None:
     statuses = ", ".join(f"{n} {s}" for s, n in summary.candidates.items())
     reasons = ", ".join(f"{n} {r}" for r, n in summary.review_reasons.items())
     click.echo(f"candidates: {statuses}" + (f" (review: {reasons})" if reasons else ""))
+    if summary.unclustered_read:
+        click.echo(
+            f"texts in no cluster: {summary.unclustered_read} families read, "
+            f"{_share(summary.unclustered_coverage)} covered"
+        )
+    stages = summary.decisions_by_stage
     rate = summary.decisions_per_s
     click.echo(
         f"{summary.writer_calls} writer calls, {summary.decisions} System 1 decisions "
-        f"({'undefined' if rate is None else f'{rate:.1f}'} per second), "
+        f"(stage A {stages.stage_a}, stage B {stages.stage_b}, in no cluster "
+        f"{stages.unclustered}; "
+        f"{'undefined' if rate is None else f'{rate:.1f}'} per second), "
         f"{summary.elapsed_s:.0f} s"
     )
     click.echo(f"results in {run_dir}")

@@ -24,6 +24,7 @@ from nuikit.logging import configure_logging
 
 from fimi_interprt_agent import paths
 from fimi_interprt_agent.config import MatchNarrativesConfig
+from fimi_interprt_agent.pipeline.models.decisions import asking
 from fimi_interprt_agent.pipeline.models.decisions.base import (
     DeciderFactory,
     DecisionFailed,
@@ -93,6 +94,12 @@ def main(dict_cfg: DictConfig) -> None:
         decider=system_one,
         settings=cfg.support,
         concurrency=cfg.concurrency,
+    )
+    asking.check_failed(
+        sum(a.failed for a in assignments),
+        sum(a.decisions for a in assignments),
+        phase="matching narratives against messages",
+        max_share=cfg.max_failed_share,
     )
     summary = steps.summarise_match(
         assignments,

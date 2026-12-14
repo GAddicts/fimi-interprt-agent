@@ -7,6 +7,8 @@ from typing import Any, Literal
 
 from attrs import frozen
 
+from nuikit.errors import UserError
+
 from fimi_interprt_agent.pipeline.models.decisions.base import (
     Decider,
     Decision,
@@ -16,6 +18,31 @@ from fimi_interprt_agent.pipeline.models.decisions.base import (
 )
 
 type Status = Literal["answered", "refused", "failed"]
+
+
+class DecisionsFailedError(UserError):
+    """Too many decisions of one phase failed: the server or the way to it is down."""
+
+    exit_code = 4
+
+
+def check_failed(failed: int, asked: int, *, phase: str, max_share: float) -> None:
+    """Stop a run when more than `max_share` of a phase's `asked` decisions failed.
+
+    Raises:
+        DecisionsFailedError: The failed share is above `max_share`.
+    """
+    if asked and failed / asked > max_share:
+        raise DecisionsFailedError(
+            f"{failed} of {asked} System 1 decisions failed while {phase}, above "
+            f"max_failed_share ({max_share}); check the System 1 server and the "
+            "tunnel to it, then run again"
+        )
+
+
+def failed_count(answers: Sequence[Answer]) -> int:
+    """Return how many of `answers` failed."""
+    return sum(a.status == "failed" for a in answers)
 
 
 @frozen

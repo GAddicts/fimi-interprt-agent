@@ -4,3 +4,5 @@ kind: "systemone"
 base_url: "http://localhost:8000"
 model: ???
 timeout_s: 30.0
+retries: 4  # further tries of a call that failed on the network (no connection, timeout, dropped connection) or got a 5xx reply; a 4xx reply or a reply off the question is not retried
+retry_pause_s: 4.0  # pause before the first retry, doubled before each next one
