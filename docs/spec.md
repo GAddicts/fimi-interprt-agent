@@ -691,12 +691,12 @@ Decided on 13 Dec 2026, in the owner's review:
 
 Decided on 14 Dec 2026:
 
-1. **topikit will embed with Jina v5 served by vLLM.** In production the agent embeds nothing: it reads those
-   vectors through the manifest. For stored runs of the old pipeline the importer gets an embedder that calls the
-   same server (`/v1/embeddings`), so that its vectors are topikit's; until topikit's setup exists it loads the
-   model with sentence-transformers. The model is an encoder (built on EuroBERT), not a causal model.
+1. **topikit will embed with Jina v5 served by vLLM.** The agent embeds nothing: it reads those vectors through
+   the manifest. Old runs that came without embeddings are embedded once by `scripts/import_stored_run.py`, with
+   the same merged clustering model topikit loads; the package holds no embedding code. The model is an encoder
+   (built on EuroBERT), not a causal model.
 2. **Decision models are served with vLLM in Docker** on the owner's GPU machine: the image pinned by digest, the
-   model by commit, the port on loopback only (`scripts/serve_decision_model.sh`).
+   model by commit, the port on loopback only (`deploy/serve_decision_model.sh`).
 3. **A cluster that holds several narratives is marked, not split by the agent.** It ends as `two_claims` or
    `low_coverage`, with the members that did not fit. Re-clustering comes later and belongs to whoever owns the
    topikit run; the agent never starts one. Who that owner is, and how a re-clustered part comes back as a new
@@ -709,6 +709,13 @@ Decided on 14 Dec 2026:
    will really receive.
 7. **topikit's two-stage recipe is not used;** the owner reports it does not work. The agent gets one-stage
    clusters, and removing off-topic ones is its own placement step (`OTHER` and the noise categories, F4).
+8. **System 1 classifies a cluster before anything else is done with it.** Placement runs on the cluster's
+   messages, ahead of naming; the old pipeline's cleaning categories serve as an optional quick filter and name
+   the reason a cluster was dropped.
+9. **The package is nested by concern:** `pipeline/` (`inputs`, `models`, `steps`) is what runs for a job,
+   `evaluation/` is what measures it, `cli/` starts it; `deploy/` at the top level holds what is not Python. The
+   HTTP service will be a top-level `api/` package of its own, which is the owner's preference and a stated
+   deviation from the template; that is settled when the service is built.
 
 Proposed and not yet confirmed:
 

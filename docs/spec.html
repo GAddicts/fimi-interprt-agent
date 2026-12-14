@@ -221,7 +221,7 @@ figcaption { font-size: 0.88rem; color: var(--muted); max-width: 46rem; }
     <a href="#data"><i>9</i><b>Evaluation data</b><span>stored runs, public benchmarks, people</span></a>
     <a href="#gates"><i>10</i><b>Gates and experiments</b><span>what counts as good enough</span></a>
     <a href="#cost"><i>11</i><b>Cost</b><span>a pilot before any estimate</span></a>
-    <a href="#decisions"><i>12</i><b>Decisions</b><span>twenty-four made, six proposed, six open</span></a>
+    <a href="#decisions"><i>12</i><b>Decisions</b><span>twenty-six made, six proposed, six open</span></a>
     <a href="#review"><i>13</i><b>What the review changed</b><span>every finding and its fix</span></a>
     <a href="#owner"><i>14</i><b>What your review changed</b><span>seven comments, 13 Dec</span></a>
   </nav>
@@ -1099,12 +1099,14 @@ figcaption { font-size: 0.88rem; color: var(--muted); max-width: 46rem; }
         <tr><td class="id">16</td><td><b>Reviews</b></td><td>The review table holds the clusters a person kept after filtering, so the old pipeline's precision on reviewed Ukraine runs is 85%. That is the number to beat</td><td><span class="chip decided">decided</span></td></tr>
         <tr><td class="id">17</td><td><b>Scope</b></td><td>Ukraine only in the first version; Moldova waits</td><td><span class="chip decided">decided</span></td></tr>
         <tr><td class="id">18</td><td><b>Query jobs</b></td><td>Billed to <code>prj-d-streaming-d0q0</code>; about $0.16 of the $5 spent so far</td><td><span class="chip decided">decided</span></td></tr>
-        <tr><td class="id">19</td><td><b>Embeddings in production</b></td><td>Decided 14 Dec: topikit embeds with Jina v5 served by vLLM, and the agent reads those vectors through the manifest. For stored runs the importer will call the same server so its vectors match</td><td><span class="chip decided">decided</span></td></tr>
+        <tr><td class="id">19</td><td><b>Embeddings in production</b></td><td>Decided 14 Dec: topikit embeds with Jina v5 served by vLLM, and the agent reads those vectors through the manifest. Old runs without embeddings are embedded once by a script; the package holds no embedding code</td><td><span class="chip decided">decided</span></td></tr>
         <tr><td class="id">20</td><td><b>Serving decision models</b></td><td>Decided 14 Dec: vLLM in Docker on your GPU machine, with the image pinned by digest, the model by commit, and the port on loopback only</td><td><span class="chip decided">decided</span></td></tr>
         <tr><td class="id">21</td><td><b>Several narratives in one cluster</b></td><td>Decided 14 Dec: the agent marks such a cluster (<code>two_claims</code> or <code>low_coverage</code>) with the members that did not fit, and does not split it. Re-clustering comes later and belongs to whoever owns the topikit run; that ownership is still to be designed</td><td><span class="chip decided">decided</span></td></tr>
         <tr><td class="id">22</td><td><b>Which decision model</b></td><td>Decided 14 Dec: Elephant 9B stays until the loop is closed and people have reviewed its output</td><td><span class="chip decided">decided</span></td></tr>
         <tr><td class="id">23</td><td><b>Languages</b></td><td>Decided 14 Dec: the decision model reads each message in its original language with the question in English; nothing is translated</td><td><span class="chip decided">decided</span></td></tr>
         <tr><td class="id">24</td><td><b>topikit recipe</b></td><td>Decided 14 Dec: the two-stage recipe is not used, because it does not work. The agent gets one-stage clusters, and removing off-topic ones is its own placement step</td><td><span class="chip decided">decided</span></td></tr>
+        <tr><td class="id">25</td><td><b>Order of steps</b></td><td>Decided 14 Dec: System 1 classifies a cluster before anything else is done with it, so placement runs ahead of naming. The old cleaning categories are an optional quick filter</td><td><span class="chip decided">decided</span></td></tr>
+        <tr><td class="id">26</td><td><b>Repository layout</b></td><td>Decided 14 Dec: the package is nested as <code>pipeline/</code> (inputs, models, steps), <code>evaluation/</code> and <code>cli/</code>, with <code>deploy/</code> at the top level for what is not Python. The HTTP service will be a top-level <code>api/</code> package when it is built</td><td><span class="chip decided">decided</span></td></tr>
       </tbody>
     </table>
   </div>
