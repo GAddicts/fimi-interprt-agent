@@ -12,6 +12,7 @@ from fimi_interprt_agent.pipeline.steps.sampling.passages import Passage
 from fimi_interprt_agent.pipeline.steps.support import steps
 from fimi_interprt_agent.pipeline.steps.support.steps import (
     Judgement,
+    Kind,
     MessageInfo,
     SupportConfig,
     Unit,
@@ -189,6 +190,39 @@ def test_a_candidate_outside_the_selectable_ones_is_never_selected():
     }
 
 
+def test_each_kind_is_covered_apart_so_an_event_cannot_crowd_out_a_framing():
+    support = {
+        "event": _families("k", 10),
+        "frame": _families("k", 6) | _families("f", 1),
+    }
+    kinds: dict[str, Kind] = {"event": "event", "frame": "framing"}
+
+    joint = steps.judge(["event", "frame"], support, families=40, settings=SETTINGS)
+    apart = steps.judge_by_kind(
+        ["event", "frame"], support, kinds=kinds, families=40, settings=SETTINGS
+    )
+
+    assert joint["frame"] == Judgement("redundant", covered_by="event")
+    assert apart == {"event": Judgement("selected"), "frame": Judgement("selected")}
+
+
+def test_the_cover_picks_within_each_kind():
+    support = {"event": _families("k", 10), "frame": _families("k", 6)}
+    kinds: dict[str, Kind] = {"event": "event", "frame": "framing"}
+
+    picked = steps.select_by_kind(
+        ["event", "frame"], support, kinds=kinds, families=40, settings=SETTINGS
+    )
+
+    assert picked == ["frame", "event"]
+
+
+def test_by_default_too_broad_needs_four_fifths_and_redundant_half():
+    defaults = steps.SupportConfig()
+
+    assert (defaults.generic_share, defaults.redundant_share) == (0.8, 0.5)
+
+
 def test_ten_of_twenty_families_is_not_too_broad():
     support = {"half": _families("h", 10)}
 
@@ -250,3 +284,16 @@ def test_a_texts_failed_passages_are_counted_apart_from_those_asked():
     found = steps.assignment_of("n", "m", answers, settings=SETTINGS)
 
     assert (found.verdict, found.decisions, found.failed) == ("states", 2, 1)
+
+
+def test_listed_pairs_group_each_messages_narratives_in_narrative_order():
+    candidates = [steps.Candidate("n1", "a", "s"), steps.Candidate("n2", "b", "s")]
+
+    groups = steps.pair_groups([("n2", "m2"), ("n2", "m1"), ("n1", "m2")], candidates)
+
+    assert [
+        ([c.id for c in cs], [u.representative_id for u in us]) for cs, us in groups
+    ] == [
+        (["n1", "n2"], ["m2"]),
+        (["n2"], ["m1"]),
+    ]

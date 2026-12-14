@@ -11,7 +11,7 @@ from fimi_interprt_agent.pipeline.models.decisions.base import (
     Question,
 )
 from fimi_interprt_agent.pipeline.steps.sampling.passages import Passage
-from fimi_interprt_agent.pipeline.steps.support import loop
+from fimi_interprt_agent.pipeline.steps.support import loop, steps
 from fimi_interprt_agent.pipeline.steps.support.steps import (
     Candidate,
     SupportConfig,
@@ -125,4 +125,25 @@ def test_each_group_asks_only_its_own_units_about_its_own_candidates():
         ("n1", "r1", "states"),
         ("n2", "r1", "unrelated"),
         ("n2", "r2", "states"),
+    ]
+
+
+def test_listed_pairs_ask_each_message_once_about_all_its_narratives():
+    candidates = [Candidate("n1", "bread", "s"), Candidate("n2", "milk", "s")]
+    groups = steps.pair_groups([("n2", "m1"), ("n1", "m1"), ("n2", "m2")], candidates)
+    decider = _decider()
+
+    found = loop.assign_groups(
+        groups,
+        {"m1": "bread", "m2": "milk"},
+        decider=decider,
+        settings=SupportConfig(),
+        concurrency=1,
+    )
+
+    assert decider.batch_sizes == [2, 1]
+    assert [(a.narrative_id, a.representative_id, a.verdict) for a in found] == [
+        ("n1", "m1", "states"),
+        ("n2", "m1", "unrelated"),
+        ("n2", "m2", "states"),
     ]

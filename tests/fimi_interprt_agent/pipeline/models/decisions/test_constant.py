@@ -23,3 +23,11 @@ def test_constant_decider_rejects_answer_the_question_lacks():
 
     with pytest.raises(ConfigError, match="one of: yes, no"):
         decider.decide("text", QUESTION)
+
+
+def test_constant_decider_answers_a_named_question_with_its_own_answer():
+    decider = DeciderFactory.from_config(
+        {"kind": "constant", "answer": "maybe", "by_question": {"q": "yes"}}
+    )
+
+    assert decider.decide("text", QUESTION).answer == "yes"

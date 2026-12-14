@@ -132,6 +132,14 @@ def _echo(summary: steps.Summary, run_dir: Path) -> None:
     statuses = ", ".join(f"{n} {s}" for s, n in summary.candidates.items())
     reasons = ", ".join(f"{n} {r}" for r, n in summary.review_reasons.items())
     click.echo(f"candidates: {statuses}" + (f" (review: {reasons})" if reasons else ""))
+    for kind, by_status in summary.candidates_by_kind.items():
+        if any(by_status.values()):
+            shares = summary.coverage_by_kind[kind]
+            click.echo(
+                f"  {kind}: "
+                + ", ".join(f"{n} {s}" for s, n in by_status.items())
+                + f"; coverage {_share(shares.family_coverage)} of families"
+            )
     if summary.unclustered_read:
         click.echo(
             f"texts in no cluster: {summary.unclustered_read} families read, "

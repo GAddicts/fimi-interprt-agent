@@ -26,7 +26,8 @@ sampling:
   far_high_quantile: 0.9  # upper edge of the far band, a quantile of the same similarities
 
 naming:
-  candidates_per_cluster: 3  # provisional; most claims one writer call returns, so a cluster can get this many per round
+  candidates_per_cluster: 3  # provisional; most interpretations or statements by named actors one writer call returns; event reports are counted apart
+  events_per_cluster: 2  # provisional; most event reports one writer call returns besides them
   sample_size: 20  # provisional; texts one writer call shows
   excerpt_chars: 1500  # provisional; a shown text is cut to its first this many characters at a paragraph or sentence end
   rounds: 2  # provisional; proposal rounds in total, the first one included
@@ -45,8 +46,8 @@ support:
   min_support_texts: 3  # provisional; fewer supporting families: never selected, and in review as low_support unless unsupported or redundant
   overlap_penalty: 0.5  # provisional; a candidate's gain loses this much per supporting family already covered
   min_gain: 2  # provisional; the cover stops when the best gain is below this
-  redundant_share: 0.8  # provisional; a candidate not selected whose supporting families are covered by selected ones at least this much is redundant
-  generic_share: 0.5  # provisional; a candidate supported by more than this share of its scope's families is kept for review as too_broad, never selected
+  redundant_share: 0.5  # provisional; a candidate not selected whose supporting families are covered by selected ones of its kind at least this much is redundant; 0.8 tripled the review queue on two stored runs and selected the same
+  generic_share: 0.8  # provisional; a candidate supported by more than this share of its scope's families is kept for review as too_broad, never selected; at 0.5 a topic's central interpretation was set aside
   scope_neighbours: 5  # provisional; a candidate is first compared only with the texts of its own cluster and of this many clusters of its topic with the most similar centroids, and with the rest of the topic once the cover picks it; null: every candidate with the whole topic at once
 
 concurrency: 32  # System 1 calls at once

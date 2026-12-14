@@ -88,6 +88,25 @@ def read_messages(
     }
 
 
+def read_pairs(
+    path: Path, *, narrative_column: str, message_column: str
+) -> list[tuple[str, str]]:
+    """Return the distinct (narrative id, message id) pairs of a parquet table.
+
+    Raises:
+        DataError: The table is missing or lacks a column.
+    """
+    _require_file(path, "pairs")
+    loading.require_columns(path, [narrative_column, message_column])
+    table = pq.read_table(path, columns=[narrative_column, message_column])
+    pairs = zip(
+        table.column(narrative_column).to_pylist(),
+        table.column(message_column).to_pylist(),
+        strict=True,
+    )
+    return list(dict.fromkeys((str(n), str(m)) for n, m in pairs))
+
+
 def _require_file(path: Path, key: str) -> None:
     if not path.is_file():
         raise DataError(f"no table {path}; point {key} at a parquet file")

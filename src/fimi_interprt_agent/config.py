@@ -192,6 +192,14 @@ class MatchNarrativesConfig(EntryConfig):
         default=None,
         description="match only the first N messages of the table; null: all",
     )
+    pairs: Path | None = Field(
+        default=None,
+        description="parquet table of the narrative and message pairs to ask, such "
+        "as an embedding shortlist; pairs of messages past limit_messages are "
+        "dropped; null: every narrative with every message",
+    )
+    pairs_narrative_column: str = "narrative_id"
+    pairs_message_column: str = "message_id"
     support: AssignConfig = AssignConfig()
     concurrency: PositiveInt = Field(default=32, description="System 1 calls at once")
     max_failed_share: float = Field(

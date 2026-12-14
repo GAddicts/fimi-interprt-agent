@@ -111,7 +111,34 @@ def test_propose_request_numbers_the_texts_and_says_how_many_claims():
     )
 
     assert '<text n="2">\nb\n</text>' in request.user
-    assert "at most 2 claims" in request.user
+    assert "at most 2 interpretations or statements" in request.user
+    assert "at most 2 event reports under `events`" in request.user
+
+
+def test_a_reply_gives_its_narratives_then_its_events_each_capped():
+    written = Written(
+        {"narratives": ["n1", "n2", "n3"], "events": ["e1", " ", "e2", "e3"]}, 1, 1
+    )
+
+    found = steps.claims_of(
+        written, settings=NamingConfig(candidates_per_cluster=2, events_per_cluster=1)
+    )
+
+    assert found == ["n1", "n2", "e1"]
+
+
+def test_a_reply_whose_events_are_no_list_fails():
+    with pytest.raises(WriteFailed, match="events"):
+        steps.claims_of(
+            Written({"narratives": [], "events": "e1"}, 1, 1), settings=SETTINGS
+        )
+
+
+def test_the_kind_is_the_likeliest_and_unknown_without_an_answer():
+    found = steps.kind_of({"framing": 0.2, "statement": 0.7, "event": 0.1})
+
+    assert (found.kind, found.probability) == ("statement", 0.7)
+    assert steps.kind_of(None) == steps.KindAnswer("unknown", None)
 
 
 def test_claims_are_stripped_empty_ones_dropped_and_capped():
@@ -195,7 +222,7 @@ def _scope_of_three(neighbours) -> Scope:
 def test_the_estimate_counts_stage_a_by_neighbourhood_and_bounds_the_rest():
     scope = _scope_of_three({"a": ("b",), "b": ("a",), "c": ("b",)})
     counts = {u.representative_id: 1 for u in (*scope.units, *scope.unclustered)}
-    naming = NamingConfig(candidates_per_cluster=2, rounds=1)
+    naming = NamingConfig(candidates_per_cluster=2, events_per_cluster=0, rounds=1)
 
     found = steps.estimate(
         scope, counts, naming=naming, support=SupportConfig(min_gain=2)
@@ -213,7 +240,8 @@ def test_without_neighbourhoods_the_estimate_has_no_stage_b():
         scope, counts, naming=NamingConfig(rounds=1), support=SupportConfig()
     )
 
-    assert (found.stage_a, found.stage_b) == (3 * 3 * 7, 0)
+    # Three narratives and two events per cluster, each against all 7 texts.
+    assert (found.stage_a, found.stage_b) == (3 * 5 * 7, 0)
 
 
 def test_an_estimate_above_the_limit_names_each_stage():

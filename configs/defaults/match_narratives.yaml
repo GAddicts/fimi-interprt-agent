@@ -13,6 +13,9 @@ messages: ???  # parquet table
 message_id_column: "id"
 text_column: "text"
 limit_messages: null  # match only the first N messages of the table; null: all
+pairs: null  # parquet table of the narrative and message pairs to ask, such as an embedding shortlist; pairs of messages past limit_messages are dropped; null: every narrative with every message
+pairs_narrative_column: "narrative_id"
+pairs_message_column: "message_id"
 support:
   states_cutoff: 0.5  # provisional; a text supports a narrative from this probability of `states` on its best passage
   passage_chars: 6000  # longer texts are split at paragraph, then sentence ends, and each passage is asked

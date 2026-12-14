@@ -44,11 +44,18 @@ SUPPORT = SupportConfig(min_support_texts=1, min_gain=1, generic_share=1.0)
 
 @define
 class KeywordDecider(Decider[DeciderConfig]):
-    """Decider that says a text states a narrative when they share a word."""
+    """Decider that says a text states a narrative when they share a word.
+
+    A sentence that starts with "event" is an event report, any other a framing.
+    """
 
     def decide(self, state: str, question: Question) -> Decision:
-        sentence = question.instructions.split('"')[1]
-        answer = "states" if set(sentence.split()) & set(state.split()) else "unrelated"
+        if question.name == "kind":
+            answer = "event" if state.startswith("event") else "framing"
+        else:
+            sentence = question.instructions.split('"')[1]
+            shared = set(sentence.split()) & set(state.split())
+            answer = "states" if shared else "unrelated"
         probabilities = {name: float(name == answer) for name in question.answers}
         return Decision(answer, probabilities, 1.0, input_tokens=1, output_tokens=1)
 
@@ -316,7 +323,7 @@ def test_stage_a_compares_a_candidate_only_with_its_neighbourhood():
 
     assert _compared(result, "c-r1-1") == ["b1", "b2", "c1", "c2"]
     assert _compared(result, "a-r1-1") == ["a1", "a2", "b1", "b2"]
-    assert result.decisions == StageDecisions(stage_a=12)
+    assert result.decisions == StageDecisions(kinds=3, stage_a=12)
 
 
 def test_without_neighbourhoods_stage_a_compares_every_candidate_with_the_topic():
@@ -359,10 +366,61 @@ class DownDecider(Decider[DeciderConfig]):
         raise DecisionFailed("ConnectError: connection refused")
 
 
-def test_a_stage_with_too_many_failed_decisions_stops_the_scope():
-    with pytest.raises(DecisionsFailedError, match="12 of 12 System 1 decisions"):
+def test_too_many_failed_kind_calls_stop_the_scope():
+    with pytest.raises(
+        DecisionsFailedError,
+        match="3 of 3 System 1 decisions failed while judging the kinds",
+    ):
         _name_scoped(
             _scoped(NEIGHBOURS),
             decider=DownDecider(DeciderConfig(kind="down")),
             max_failed_share=0.02,
         )
+
+
+@define
+class NoKindDecider(KeywordDecider):
+    """Keyword decider whose every kind call fails."""
+
+    def decide(self, state: str, question: Question) -> Decision:
+        if question.name == "kind":
+            raise DecisionFailed("ReadTimeout: timed out")
+        return super().decide(state, question)
+
+
+def test_a_candidate_whose_kind_call_failed_is_of_kind_unknown():
+    result = _name_scoped(
+        _scoped(NEIGHBOURS), decider=NoKindDecider(DeciderConfig(kind="nokind"))
+    )
+
+    assert {result.kind(c.id) for c in result.candidates} == {"unknown"}
+    assert result.kinds["a-r1-1"] == steps.KindAnswer("unknown", None)
+
+
+def test_a_cluster_covered_only_by_event_reports_gets_another_round():
+    texts = {"a1": "event one", "a2": "event two"}
+
+    result = _name(_scope(**texts), texts, EchoWriter(WriterConfig(kind="echo")))
+
+    assert [(p.round, p.status) for p in result.proposals] == [
+        (1, "proposed"),
+        (2, "proposed"),
+    ]
+
+
+def test_coverage_is_reported_for_each_kind_and_for_all_together():
+    texts = {"a1": "alpha one", "a2": "alpha two", "b1": "event one", "b2": "event x"}
+    naming = NamingConfig(sample_size=4, rounds=1, min_words=1, length_retries=0)
+    result = _name(_scope(**texts), texts, EchoWriter(WriterConfig(kind="e")), naming)
+
+    clusters = [steps.cluster_figures(c, 2, result) for c in ("a", "b")]
+    summary = steps.summarise([result], clusters, elapsed_s=1.0)
+
+    assert summary.family_coverage == 1.0
+    assert summary.coverage_by_kind["framing"].family_coverage == 0.5
+    assert summary.coverage_by_kind["event"].family_coverage == 0.5
+    assert [(c.covered_share_framing, c.covered_share_event) for c in clusters] == [
+        (1.0, 0.0),
+        (0.0, 1.0),
+    ]
+    assert summary.candidates_by_kind["event"]["selected"] == 1

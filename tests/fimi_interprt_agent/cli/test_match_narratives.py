@@ -58,3 +58,67 @@ def test_a_match_above_max_decisions_is_refused_before_it_starts(
 
     assert exit_info.value.code == 2
     assert not (tmp_path / "runs").exists()
+
+
+def test_with_pairs_only_the_listed_pairs_are_asked(
+    tmp_path, monkeypatch, write_table, capsys
+):
+    write_table(
+        tmp_path,
+        "pairs",
+        {"narrative_id": ["n2", "n1", "n2"], "message_id": ["m3", "m3", "m1"]},
+    )
+
+    run_dir = _run(
+        tmp_path, monkeypatch, write_table, f"pairs={tmp_path / 'pairs.parquet'}"
+    )
+
+    rows = pq.read_table(run_dir / "assignments.parquet").to_pylist()
+    assert sorted((r["narrative_id"], r["message_id"]) for r in rows) == [
+        ("n1", "m3"),
+        ("n2", "m1"),
+        ("n2", "m3"),
+    ]
+    assert "2 narratives against 2 messages" in capsys.readouterr().out
+
+
+def test_pairs_naming_an_unknown_narrative_are_refused(
+    tmp_path, monkeypatch, write_table, capsys
+):
+    write_table(tmp_path, "pairs", {"narrative_id": ["n9"], "message_id": ["m1"]})
+
+    with pytest.raises(SystemExit) as exit_info:
+        _run(tmp_path, monkeypatch, write_table, f"pairs={tmp_path / 'pairs.parquet'}")
+
+    assert exit_info.value.code == 3
+    assert "such as n9" in capsys.readouterr().err
+
+
+def test_pairs_naming_an_unknown_message_are_refused_when_every_message_is_read(
+    tmp_path, monkeypatch, write_table
+):
+    write_table(tmp_path, "pairs", {"narrative_id": ["n1"], "message_id": ["m9"]})
+
+    with pytest.raises(SystemExit) as exit_info:
+        _run(tmp_path, monkeypatch, write_table, f"pairs={tmp_path / 'pairs.parquet'}")
+
+    assert exit_info.value.code == 3
+
+
+def test_pairs_of_messages_past_the_limit_are_dropped(
+    tmp_path, monkeypatch, write_table
+):
+    write_table(
+        tmp_path, "pairs", {"narrative_id": ["n1", "n1"], "message_id": ["m1", "m3"]}
+    )
+
+    run_dir = _run(
+        tmp_path,
+        monkeypatch,
+        write_table,
+        f"pairs={tmp_path / 'pairs.parquet'}",
+        "limit_messages=2",
+    )
+
+    rows = pq.read_table(run_dir / "assignments.parquet").to_pylist()
+    assert [(r["narrative_id"], r["message_id"]) for r in rows] == [("n1", "m1")]

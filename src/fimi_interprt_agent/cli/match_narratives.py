@@ -11,6 +11,7 @@ and summary.json.
 
 import logging
 import time
+from collections.abc import Mapping, Sequence
 
 import click
 import hydra
@@ -32,7 +33,7 @@ from fimi_interprt_agent.pipeline.models.decisions.base import (
 )
 from fimi_interprt_agent.pipeline.models.decisions.questions import states_question
 from fimi_interprt_agent.pipeline.steps.support import loop, report, steps
-from fimi_interprt_agent.pipeline.steps.support.steps import Unit
+from fimi_interprt_agent.pipeline.steps.support.steps import Candidate, Unit
 
 # Loads .env and sets PROJECT_ROOT for ${oc.env:...} in configs.
 rootutils.setup_root(__file__, indicator=".project-root")
@@ -65,9 +66,13 @@ def main(dict_cfg: DictConfig) -> None:
         raise DataError(
             "no narrative or no message to match; check narratives and messages"
         )
-    units = [Unit(message_id, (message_id,)) for message_id in texts]
-    estimate = steps.estimate_decisions(
-        len(candidates), steps.passage_count(units, texts, settings=cfg.support)
+    groups = _groups(cfg, candidates, texts)
+    units = [u for _, group_units in groups for u in group_units]
+    counts = steps.passage_counts(units, texts, settings=cfg.support)
+    estimate = sum(
+        steps.estimate_decisions(len(cs), counts[u.representative_id])
+        for cs, group_units in groups
+        for u in group_units
     )
     steps.check_decisions(estimate, settings=cfg.support)
     system_one = DeciderFactory.from_config(cfg.system_one)
@@ -87,9 +92,8 @@ def main(dict_cfg: DictConfig) -> None:
     )
     start_s = time.perf_counter()
     log.info("matching_started", decisions=estimate)
-    assignments = loop.assign(
-        candidates,
-        units,
+    assignments = loop.assign_groups(
+        groups,
         texts,
         decider=system_one,
         settings=cfg.support,
@@ -104,7 +108,7 @@ def main(dict_cfg: DictConfig) -> None:
     summary = steps.summarise_match(
         assignments,
         narratives=[c.id for c in candidates],
-        messages=len(texts),
+        messages=len(units),
         elapsed_s=time.perf_counter() - start_s,
     )
     report.write_assignments(
@@ -133,3 +137,43 @@ def main(dict_cfg: DictConfig) -> None:
         f"second, {summary.elapsed_s:.0f} s"
     )
     click.echo(f"results in {run_dir}")
+
+
+def _groups(
+    cfg: MatchNarrativesConfig,
+    candidates: Sequence[Candidate],
+    texts: Mapping[str, str],
+) -> list[tuple[list[Candidate], list[Unit]]]:
+    """Return the candidates to ask about each message: all, or those `pairs` lists.
+
+    Raises:
+        DataError: The pairs table names a narrative that is not in narratives,
+            or, with every message read, a message that is not in messages.
+    """
+    if cfg.pairs is None:
+        return [(list(candidates), [Unit(m, (m,)) for m in texts])]
+    pairs = report.read_pairs(
+        cfg.pairs,
+        narrative_column=cfg.pairs_narrative_column,
+        message_column=cfg.pairs_message_column,
+    )
+    known = {c.id for c in candidates}
+    unknown = sorted({n for n, _ in pairs if n not in known})
+    if unknown:
+        raise DataError(
+            f"{cfg.pairs} names {len(unknown)} narratives not in {cfg.narratives}, "
+            f"such as {unknown[0]}; fix pairs or narratives"
+        )
+    missing = sorted({m for _, m in pairs if m not in texts})
+    if missing and cfg.limit_messages is None:
+        raise DataError(
+            f"{cfg.pairs} names {len(missing)} messages not in {cfg.messages}, such "
+            f"as {missing[0]}; fix pairs or messages"
+        )
+    kept = [(n, m) for n, m in pairs if m in texts]
+    if not kept:
+        raise DataError(
+            f"no pair of {cfg.pairs} names a message read; raise limit_messages or "
+            "fix pairs"
+        )
+    return steps.pair_groups(kept, candidates)

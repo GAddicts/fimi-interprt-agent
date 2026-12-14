@@ -9,6 +9,7 @@ from attrs import define, field
 
 from fimi_interprt_agent.pipeline.models.decisions import asking
 from fimi_interprt_agent.pipeline.models.decisions.base import Decider
+from fimi_interprt_agent.pipeline.models.decisions.questions import kind_question
 from fimi_interprt_agent.pipeline.models.writers.base import (
     WriteFailed,
     Writer,
@@ -17,6 +18,7 @@ from fimi_interprt_agent.pipeline.models.writers.base import (
 )
 from fimi_interprt_agent.pipeline.steps.naming import steps
 from fimi_interprt_agent.pipeline.steps.naming.steps import (
+    KindAnswer,
     NamingConfig,
     Prompts,
     Proposal,
@@ -32,9 +34,11 @@ from fimi_interprt_agent.pipeline.steps.naming.steps import (
 from fimi_interprt_agent.pipeline.steps.support import loop as support_loop
 from fimi_interprt_agent.pipeline.steps.support import steps as support_steps
 from fimi_interprt_agent.pipeline.steps.support.steps import (
+    EXPLAINING,
     Assignment,
     Candidate,
     Judgement,
+    Kind,
     MessageInfo,
     SupportConfig,
     Unit,
@@ -99,6 +103,13 @@ def name_scope(
         ]
         if not new:
             continue
+        run.ask_kinds(new)
+        asking.check_failed(
+            sum(a.status == "failed" for a in run.kind_answers[-len(new) :]),
+            len(new),
+            phase="judging the kinds of candidates",
+            max_share=max_failed_share,
+        )
         run.assign_near(new)
     run.check(
         "stage_a", "comparing candidates with their neighbourhoods", max_failed_share
@@ -134,9 +145,34 @@ class _Run:
     stages: dict[Stage, list[Assignment]] = field(
         factory=lambda: {"stage_a": [], "stage_b": [], "unclustered": []}
     )
+    kinds: dict[str, KindAnswer] = field(factory=dict)
+    kind_answers: list[asking.Answer] = field(factory=list)
 
     def supported(self) -> frozenset[str]:
-        return frozenset(a.representative_id for a in self.assignments if a.supports)
+        """Return the texts a candidate of an explaining kind is supported by."""
+        return frozenset(
+            a.representative_id
+            for a in self.assignments
+            if a.supports and self.kinds[a.narrative_id].kind in EXPLAINING
+        )
+
+    def ask_kinds(self, new: Sequence[Candidate]) -> None:
+        """Ask System 1 the kind of each new candidate, its sentence as the text."""
+        question = kind_question()
+        answers = asking.ask_all(
+            self.decider,
+            [(c.sentence, question) for c in new],
+            concurrency=self.concurrency,
+        )
+        self.kind_answers.extend(answers)
+        for candidate, answer in zip(new, answers, strict=True):
+            decision = answer.decision
+            self.kinds[candidate.id] = steps.kind_of(
+                None if decision is None else decision.probabilities
+            )
+
+    def kind_map(self) -> dict[str, Kind]:
+        return {c.id: self.kinds[c.id].kind for c in self.candidates}
 
     def propose(
         self,
@@ -279,9 +315,10 @@ class _Run:
     def complete_picked(self) -> list[str]:
         """Return the cover's picks, each compared with the texts it lacks (stage B)."""
         ids = [c.id for c in self.candidates]
-        picked = support_steps.select(
+        picked = support_steps.select_by_kind(
             ids,
             support_steps.supporting(self.assignments),
+            kinds=self.kind_map(),
             families=len(self.scope.units),
             settings=self.support,
         )
@@ -303,9 +340,10 @@ class _Run:
         return picked
 
     def judge(self, picked: Sequence[str]) -> dict[str, Judgement]:
-        return support_steps.judge(
+        return support_steps.judge_by_kind(
             [c.id for c in self.candidates],
             support_steps.supporting(self.assignments),
+            kinds=self.kind_map(),
             families=len(self.scope.units),
             settings=self.support,
             selectable=set(picked),
@@ -378,7 +416,9 @@ class _Run:
             proposals=tuple(self.proposals),
             trace=tuple(self.trace),
             assign_elapsed_s=self.assign_elapsed_s,
+            kinds={c.id: self.kinds[c.id] for c in self.candidates},
             decisions=StageDecisions(
+                kinds=len(self.kind_answers),
                 stage_a=self._decisions("stage_a"),
                 stage_b=self._decisions("stage_b"),
                 unclustered=self._decisions("unclustered"),

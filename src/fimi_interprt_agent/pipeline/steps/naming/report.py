@@ -42,6 +42,8 @@ _NARRATIVES_SCHEMA = pa.schema(
         ("scope", pa.string()),
         ("round", pa.int64()),
         ("sentence", pa.string()),
+        ("kind", pa.string()),
+        ("kind_probability", pa.float64()),
         ("status", pa.string()),
         ("reason", pa.string()),
         ("covered_by", pa.string()),
@@ -63,6 +65,10 @@ _CLUSTERS_SCHEMA = pa.schema(
         ("families_read", pa.int64()),
         ("families_covered", pa.int64()),
         ("covered_share", pa.float64()),
+        ("covered_share_framing", pa.float64()),
+        ("covered_share_statement", pa.float64()),
+        ("covered_share_event", pa.float64()),
+        ("covered_share_unknown", pa.float64()),
         ("selected", pa.int64()),
         ("review", pa.int64()),
     ]
@@ -211,6 +217,12 @@ def _narrative_row(result: ScopeResult, candidate: Candidate) -> dict[str, objec
         "scope": candidate.scope,
         "round": candidate.round,
         "sentence": candidate.sentence,
+        "kind": result.kind(candidate.id),
+        "kind_probability": (
+            result.kinds[candidate.id].probability
+            if candidate.id in result.kinds
+            else None
+        ),
         "status": judgement.status,
         "reason": judgement.reason,
         "covered_by": judgement.covered_by,

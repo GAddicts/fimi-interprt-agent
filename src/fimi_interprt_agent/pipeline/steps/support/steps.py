@@ -17,6 +17,13 @@ from fimi_interprt_agent.pipeline.steps.sampling.passages import Passage
 type Verdict = Literal["states", "disputes", "unrelated"]
 type NarrativeStatus = Literal["selected", "review", "redundant", "unsupported"]
 type Reason = Literal["low_support", "too_broad", "low_gain"]
+type Kind = Literal["framing", "statement", "event", "unknown"]
+
+KINDS: tuple[Kind, ...] = ("framing", "statement", "event", "unknown")
+# The kinds System 1 can answer; `unknown` stands for no answer.
+KNOWN_KINDS: tuple[Kind, ...] = KINDS[:-1]
+# Kinds that explain a text rather than report it; they decide later proposal rounds.
+EXPLAINING: frozenset[Kind] = frozenset({"framing", "statement"})
 
 STATUSES: tuple[NarrativeStatus, ...] = (
     "selected",
@@ -79,18 +86,21 @@ class SupportConfig(AssignConfig):
         description="provisional; the cover stops when the best gain is below this",
     )
     redundant_share: float = Field(
-        default=0.8,
-        ge=0,
-        le=1,
-        description="provisional; a candidate not selected whose supporting "
-        "families are covered by selected ones at least this much is redundant",
-    )
-    generic_share: float = Field(
         default=0.5,
         ge=0,
         le=1,
+        description="provisional; a candidate not selected whose supporting "
+        "families are covered by selected ones of its kind at least this much is "
+        "redundant; 0.8 tripled the review queue on two stored runs and selected "
+        "the same",
+    )
+    generic_share: float = Field(
+        default=0.8,
+        ge=0,
+        le=1,
         description="provisional; a candidate supported by more than this share "
-        "of its scope's families is kept for review as too_broad, never selected",
+        "of its scope's families is kept for review as too_broad, never selected; "
+        "at 0.5 a topic's central interpretation was set aside",
     )
     scope_neighbours: NonNegativeInt | None = Field(
         default=5,
@@ -175,6 +185,27 @@ def passage_counts(
         )
         for u in units
     }
+
+
+def pair_groups(
+    pairs: Sequence[tuple[str, str]], candidates: Sequence[Candidate]
+) -> list[tuple[list[Candidate], list[Unit]]]:
+    """Return one group per message: its listed candidates and itself as a unit.
+
+    Messages in the order they first appear, candidates in the order of
+    `candidates`; every narrative id of `pairs` must be one of theirs.
+    """
+    order = {c.id: i for i, c in enumerate(candidates)}
+    listed: dict[str, set[str]] = {}
+    for narrative_id, message_id in pairs:
+        listed.setdefault(message_id, set()).add(narrative_id)
+    return [
+        (
+            [candidates[order[n]] for n in sorted(ids, key=order.__getitem__)],
+            [Unit(message_id, (message_id,))],
+        )
+        for message_id, ids in listed.items()
+    ]
 
 
 def check_decisions(estimate: int, *, settings: AssignConfig) -> None:
@@ -298,6 +329,56 @@ def select(
         covered |= support[best]
         eligible.remove(best)
     return picked
+
+
+def select_by_kind(
+    candidates: Sequence[str],
+    support: Mapping[str, frozenset[str]],
+    *,
+    kinds: Mapping[str, Kind],
+    families: int,
+    settings: SupportConfig,
+) -> list[str]:
+    """Return what the cover picks among the candidates of each kind apart.
+
+    Kinds in the order of `KINDS`, each in pick order.
+    """
+    return [
+        c
+        for kind in KINDS
+        for c in select(
+            [c for c in candidates if kinds[c] == kind],
+            support,
+            families=families,
+            settings=settings,
+        )
+    ]
+
+
+def judge_by_kind(
+    candidates: Sequence[str],
+    support: Mapping[str, frozenset[str]],
+    *,
+    kinds: Mapping[str, Kind],
+    families: int,
+    settings: SupportConfig,
+    selectable: Collection[str] | None = None,
+) -> dict[str, Judgement]:
+    """Return every candidate's judgement among the candidates of its own kind.
+
+    The cover, `redundant`, `low_gain` and `too_broad` are each judged within one
+    kind, `unknown` being one; see `judge`.
+    """
+    judged: dict[str, Judgement] = {}
+    for kind in KINDS:
+        judged |= judge(
+            [c for c in candidates if kinds[c] == kind],
+            support,
+            families=families,
+            settings=settings,
+            selectable=selectable,
+        )
+    return {c: judged[c] for c in candidates}
 
 
 def _eligible(support: int, families: int, settings: SupportConfig) -> bool:

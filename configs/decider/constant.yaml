@@ -2,3 +2,4 @@
 
 kind: "constant"
 answer: "states"
+by_question: {"kind": "framing"}  # the answer to a question of this name; every other question gets `answer`

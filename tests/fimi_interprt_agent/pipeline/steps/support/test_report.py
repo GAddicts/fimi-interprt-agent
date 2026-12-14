@@ -59,3 +59,13 @@ def test_a_missing_table_is_refused_naming_its_setting(tmp_path):
         report.read_messages(
             tmp_path / "none.parquet", id_column="id", text_column="text", limit=None
         )
+
+
+def test_pairs_read_once_each_in_table_order(tmp_path, write_table):
+    write_table(tmp_path, "p", {"n": ["a", "b", "a"], "m": ["x", "y", "x"]})
+
+    pairs = report.read_pairs(
+        tmp_path / "p.parquet", narrative_column="n", message_column="m"
+    )
+
+    assert pairs == [("a", "x"), ("b", "y")]

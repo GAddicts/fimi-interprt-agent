@@ -24,11 +24,14 @@ from fimi_interprt_agent.pipeline.models.writers.base import (
 from fimi_interprt_agent.pipeline.steps.sampling import passages
 from fimi_interprt_agent.pipeline.steps.sampling.families import Family
 from fimi_interprt_agent.pipeline.steps.support.steps import (
+    KINDS,
+    KNOWN_KINDS,
     STATUSES,
     Assignment,
     Candidate,
     Figures,
     Judgement,
+    Kind,
     SupportConfig,
     Unit,
 )
@@ -39,8 +42,11 @@ type Stage = Literal["stage_a", "stage_b", "unclustered"]
 
 _CLAIMS_SCHEMA: Mapping[str, Any] = {
     "type": "object",
-    "properties": {"narratives": {"type": "array", "items": {"type": "string"}}},
-    "required": ["narratives"],
+    "properties": {
+        "narratives": {"type": "array", "items": {"type": "string"}},
+        "events": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["narratives", "events"],
     "additionalProperties": False,
 }
 # A claim must be stated by at least two shown texts, so fewer cannot carry one.
@@ -52,8 +58,13 @@ class NamingConfig(Schema):
 
     candidates_per_cluster: PositiveInt = Field(
         default=3,
-        description="provisional; most claims one writer call returns, so a "
-        "cluster can get this many per round",
+        description="provisional; most interpretations or statements by named "
+        "actors one writer call returns; event reports are counted apart",
+    )
+    events_per_cluster: NonNegativeInt = Field(
+        default=2,
+        description="provisional; most event reports one writer call returns "
+        "besides them",
     )
     sample_size: PositiveInt = Field(
         default=20, description="provisional; texts one writer call shows"
@@ -210,11 +221,12 @@ def nearest_clusters(
 class StageDecisions:
     """System 1 decisions by stage.
 
-    `stage_a` compares candidates with their neighbourhoods, `stage_b` the picked
-    ones with the rest of their scope, `unclustered` the selected ones with the
-    texts in no cluster.
+    `kinds` asks each candidate's kind, `stage_a` compares candidates with their
+    neighbourhoods, `stage_b` the picked ones with the rest of their scope,
+    `unclustered` the selected ones with the texts in no cluster.
     """
 
+    kinds: int = 0
     stage_a: int = 0
     stage_b: int = 0
     unclustered: int = 0
@@ -247,12 +259,15 @@ def estimate(
 ) -> Estimate:
     """Return the decisions one scope may need; `passage_counts` maps each unit's.
 
-    A cluster proposes at most `candidates_per_cluster` per round. The cover picks
+    A cluster proposes at most `candidates_per_cluster` and `events_per_cluster`
+    per round. The cover picks
     at most one candidate per `min_gain` families, and never more than there are
     candidates; each picked one is then compared with the passages outside the
     smallest neighbourhood and with those of the texts in no cluster.
     """
-    per_cluster = naming.candidates_per_cluster * naming.rounds
+    per_cluster = (naming.candidates_per_cluster + naming.events_per_cluster) * (
+        naming.rounds
+    )
 
     def count(units: Sequence[Unit]) -> int:
         return sum(passage_counts[u.representative_id] for u in units)
@@ -380,13 +395,19 @@ def excerpt(text: str, *, settings: NamingConfig) -> str:
 def propose_request(
     prompt: Prompt, texts: Sequence[str], *, settings: NamingConfig
 ) -> WriteRequest:
-    """Return the request that proposes up to `candidates_per_cluster` claims."""
+    """Return the request for claims that interpret or report a statement, and events.
+
+    It asks for up to `candidates_per_cluster` of the first under `narratives`
+    and up to `events_per_cluster` event reports under `events`.
+    """
     tagged = "\n".join(
         f'<text n="{n}">\n{text}\n</text>' for n, text in enumerate(texts, start=1)
     )
     ask = (
-        f"Propose at most {settings.candidates_per_cluster} claims, each stated by "
-        "at least two of the texts above."
+        f"Propose at most {settings.candidates_per_cluster} interpretations or "
+        "statements by named actors under `narratives`, and at most "
+        f"{settings.events_per_cluster} event reports under `events`, each stated "
+        "by at least two of the texts above."
     )
     return WriteRequest(
         system=prompt.text, user=f"{tagged}\n\n{ask}", schema=_CLAIMS_SCHEMA
@@ -394,16 +415,43 @@ def propose_request(
 
 
 def claims_of(written: Written, *, settings: NamingConfig) -> list[str]:
-    """Return the reply's claims, stripped, at most `candidates_per_cluster`.
+    """Return the reply's claims, stripped: its narratives, then its event reports.
+
+    At most `candidates_per_cluster` narratives and `events_per_cluster` events;
+    a reply without `events` has none.
 
     Raises:
-        WriteFailed: The reply has no list of strings under `narratives`.
+        WriteFailed: The reply has no list of strings under `narratives`, or
+            `events` is not one.
     """
-    value = written.data.get("narratives")
+    narratives = _sentences(written.data.get("narratives"), "narratives")
+    events = _sentences(written.data.get("events", []), "events")
+    return (
+        narratives[: settings.candidates_per_cluster]
+        + events[: settings.events_per_cluster]
+    )
+
+
+def _sentences(value: object, key: str) -> list[str]:
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
-        raise WriteFailed("the reply has no list of sentences under `narratives`")
-    claims = [v.strip() for v in value if v.strip()]
-    return claims[: settings.candidates_per_cluster]
+        raise WriteFailed(f"the reply has no list of sentences under `{key}`")
+    return [v.strip() for v in value if v.strip()]
+
+
+@frozen
+class KindAnswer:
+    """System 1's kind for a candidate and its probability; None when it failed."""
+
+    kind: Kind
+    probability: float | None
+
+
+def kind_of(probabilities: Mapping[str, float] | None) -> KindAnswer:
+    """Return the kind with the largest probability; `unknown` without an answer."""
+    if probabilities is None:
+        return KindAnswer("unknown", None)
+    kind = max(KNOWN_KINDS, key=lambda k: probabilities[k])
+    return KindAnswer(kind, probabilities[kind])
 
 
 def length_retry_request(
@@ -550,19 +598,38 @@ class ScopeResult:
     trace: tuple[TraceRecord, ...]
     assign_elapsed_s: float
     decisions: StageDecisions = StageDecisions()
+    kinds: Mapping[str, KindAnswer] = field(factory=dict)
 
     @property
     def covered(self) -> frozenset[str]:
         """Return the representatives in a cluster some selected candidate covers."""
-        return self._covered() & {u.representative_id for u in self.scope.units}
+        return self.covered_by(None)
+
+    def covered_by(self, kind: Kind | None) -> frozenset[str]:
+        """Return the representatives in a cluster a selected one of `kind` covers.
+
+        None: of any kind.
+        """
+        return self._covered(kind) & {u.representative_id for u in self.scope.units}
 
     @property
     def unclustered_covered(self) -> frozenset[str]:
         """Return the representatives in no cluster some selected candidate covers."""
-        return self._covered() & {u.representative_id for u in self.scope.unclustered}
+        return self._covered(None) & {
+            u.representative_id for u in self.scope.unclustered
+        }
 
-    def _covered(self) -> frozenset[str]:
-        selected = {c for c, j in self.judgements.items() if j.status == "selected"}
+    def kind(self, candidate_id: str) -> Kind:
+        """Return a candidate's kind; `unknown` when it was never asked."""
+        answer = self.kinds.get(candidate_id)
+        return "unknown" if answer is None else answer.kind
+
+    def _covered(self, kind: Kind | None) -> frozenset[str]:
+        selected = {
+            c
+            for c, j in self.judgements.items()
+            if j.status == "selected" and (kind is None or self.kind(c) == kind)
+        }
         return frozenset(
             a.representative_id
             for a in self.assignments
@@ -572,7 +639,11 @@ class ScopeResult:
 
 @frozen
 class ClusterFigures:
-    """What one cluster's narratives cover; `scope` None for a dropped cluster."""
+    """What one cluster's narratives cover; `scope` None for a dropped cluster.
+
+    `families_covered` and `covered_share` count a text a selected narrative of
+    any kind covers; `covered_share_<kind>` only those of that kind cover.
+    """
 
     cluster_id: str
     scope: str | None
@@ -580,6 +651,10 @@ class ClusterFigures:
     families_read: int
     families_covered: int
     covered_share: float | None
+    covered_share_framing: float | None
+    covered_share_statement: float | None
+    covered_share_event: float | None
+    covered_share_unknown: float | None
     selected: int
     review: int
 
@@ -588,11 +663,17 @@ def cluster_figures(
     cluster_id: str, members: int, result: ScopeResult | None
 ) -> ClusterFigures:
     """Return the figures of one cluster, from its scope's result if it had one."""
+    none = 0.0 if members else None
     if result is None:
         return ClusterFigures(
-            cluster_id, None, members, 0, 0, 0.0 if members else None, 0, 0
+            cluster_id, None, members, 0, 0, none, none, none, none, none, 0, 0
         )
     cluster = next(c for c in result.scope.clusters if c.cluster_id == cluster_id)
+
+    def share(covered: frozenset[str]) -> float | None:
+        hit = [u for u in cluster.units if u.representative_id in covered]
+        return sum(len(u.members) for u in hit) / members if members else None
+
     covered = result.covered
     hit = [u for u in cluster.units if u.representative_id in covered]
     by_status = Counter(
@@ -606,10 +687,22 @@ def cluster_figures(
         members=members,
         families_read=len(cluster.units),
         families_covered=len(hit),
-        covered_share=sum(len(u.members) for u in hit) / members if members else None,
+        covered_share=share(covered),
+        covered_share_framing=share(result.covered_by("framing")),
+        covered_share_statement=share(result.covered_by("statement")),
+        covered_share_event=share(result.covered_by("event")),
+        covered_share_unknown=share(result.covered_by("unknown")),
         selected=by_status["selected"],
         review=by_status["review"],
     )
+
+
+@frozen
+class KindCoverage:
+    """Shares of families read and member messages one kind's selected cover."""
+
+    family_coverage: float | None
+    message_coverage: float | None
 
 
 @frozen
@@ -621,7 +714,9 @@ class Summary:
     clusters named, dropped ones included, in those families. Both count texts in
     a cluster only; `unclustered_read` counts the families in no cluster read and
     `unclustered_coverage` the share of them a selected narrative covers. None
-    when the denominator is 0. `decisions_by_stage` splits `decisions`;
+    when the denominator is 0. `coverage_by_kind` gives both shares for the
+    selected narratives of each kind alone, `candidates_by_kind` the statuses of
+    each kind. `decisions_by_stage` splits `decisions`;
     `decisions_per_s` is over the time System 1 assigned.
     """
 
@@ -631,6 +726,8 @@ class Summary:
     message_coverage: float | None
     candidates_by_round: Mapping[str, int]
     candidates: Mapping[str, int]
+    candidates_by_kind: Mapping[str, Mapping[str, int]]
+    coverage_by_kind: Mapping[str, KindCoverage]
     review_reasons: Mapping[str, int]
     rounds: Mapping[str, int]
     median_cluster_coverage: float | None
@@ -674,6 +771,24 @@ def summarise(
     decisions = sum(a.decisions for a in assignments)
     shares = [c.covered_share for c in clusters if c.scope is not None]
     statuses = Counter(j.status for j in judged)
+    by_kind = Counter(
+        (r.kind(c.id), r.judgements[c.id].status) for r in results for c in r.candidates
+    )
+
+    def coverage(kind: Kind) -> KindCoverage:
+        reps = [(r, r.covered_by(kind)) for r in results]
+        hit = sum(len(covered) for _, covered in reps)
+        hit_members = sum(
+            len(u.members)
+            for r, covered in reps
+            for u in r.scope.units
+            if u.representative_id in covered
+        )
+        return KindCoverage(
+            family_coverage=hit / families if families else None,
+            message_coverage=hit_members / members if members else None,
+        )
+
     unclustered = sum(len(r.scope.unclustered) for r in results)
     unclustered_covered = sum(len(r.unclustered_covered) for r in results)
     return Summary(
@@ -686,6 +801,11 @@ def summarise(
             for n, count in sorted(Counter(c.round for c in candidates).items())
         },
         candidates={status: statuses[status] for status in STATUSES},
+        candidates_by_kind={
+            kind: {status: by_kind[(kind, status)] for status in STATUSES}
+            for kind in KINDS
+        },
+        coverage_by_kind={kind: coverage(kind) for kind in KINDS},
         review_reasons=dict(
             sorted(Counter(j.reason for j in judged if j.reason).items())
         ),
@@ -704,6 +824,7 @@ def summarise(
         writer_output_tokens=sum(t.output_tokens for t in trace),
         decisions=decisions,
         decisions_by_stage=StageDecisions(
+            kinds=sum(r.decisions.kinds for r in results),
             stage_a=sum(r.decisions.stage_a for r in results),
             stage_b=sum(r.decisions.stage_b for r in results),
             unclustered=sum(r.decisions.unclustered for r in results),

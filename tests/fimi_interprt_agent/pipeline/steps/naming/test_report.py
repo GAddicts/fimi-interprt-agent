@@ -165,6 +165,8 @@ def test_a_run_writes_its_tables_and_coverage_by_family_and_by_message(tmp_path)
         "scope",
         "round",
         "sentence",
+        "kind",
+        "kind_probability",
         "status",
         "reason",
         "covered_by",
