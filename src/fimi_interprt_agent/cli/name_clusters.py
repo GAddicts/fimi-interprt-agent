@@ -11,7 +11,6 @@ assignments.parquet, clusters.parquet, trace.jsonl and summary.json.
 """
 
 import logging
-import time
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +18,6 @@ import click
 import hydra
 import rootutils
 import structlog
-from attrs import asdict, evolve
 from omegaconf import DictConfig
 
 from nuikit import runs, seeding
@@ -29,7 +27,6 @@ from nuikit.logging import configure_logging
 from fimi_interprt_agent import paths
 from fimi_interprt_agent.config import NameClustersConfig
 from fimi_interprt_agent.pipeline.inputs.index import loading as index_loading
-from fimi_interprt_agent.pipeline.inputs.index import search
 from fimi_interprt_agent.pipeline.inputs.manifests import loading as manifest_loading
 from fimi_interprt_agent.pipeline.models.decisions.base import (
     Decider,
@@ -44,11 +41,8 @@ from fimi_interprt_agent.pipeline.models.writers.base import (
     WriteRefused,
     WriterFactory,
 )
-from fimi_interprt_agent.pipeline.steps.naming import loop, report, steps
-from fimi_interprt_agent.pipeline.steps.naming.steps import Scope, ScopeCluster
-from fimi_interprt_agent.pipeline.steps.sampling import families, sets
+from fimi_interprt_agent.pipeline.steps.naming import report, stage, steps
 from fimi_interprt_agent.pipeline.steps.sampling import report as sampling_report
-from fimi_interprt_agent.pipeline.steps.support import steps as support_steps
 
 # Loads .env and sets PROJECT_ROOT for ${oc.env:...} in configs.
 rootutils.setup_root(__file__, indicator=".project-root")
@@ -83,115 +77,39 @@ def main(dict_cfg: DictConfig) -> None:
         )
     prompts = report.read_prompts(paths.PROMPTS_DIR)
 
-    generators = {cid: sets.cluster_rng(cfg.seed, cid) for cid in cluster_ids}
-    by_scope: dict[str, list[ScopeCluster]] = {}
-    for cid in cluster_ids:
-        scope_id = steps.scope_of(cid, placements)
-        if scope_id is None:
-            continue
-        drawn = sets.draw(index, texts, cid, settings=cfg.sampling, rng=generators[cid])
-        found = families.group(
-            index, texts, cid, duplicate_similarity=cfg.sampling.duplicate_similarity
-        )
-        units = steps.units_in_scope(
-            cid,
-            found,
-            placements=placements,
-            max_members=cfg.support.max_members_read,
-            rng=generators[cid],
-        )
-        by_scope.setdefault(scope_id, []).append(
-            ScopeCluster(cid, units, drawn.reading, len(search.members(index, cid)))
-        )
-    scopes = []
-    for scope_id, scope_clusters in sorted(by_scope.items()):
-        nearest = steps.nearest_clusters(
-            {
-                c.cluster_id: search.centroid(index, c.cluster_id)
-                for c in scope_clusters
-            },
-            cfg.support.scope_neighbours,
-        )
-        scopes.append(
-            Scope(
-                scope_id,
-                tuple(
-                    evolve(c, neighbours=nearest[c.cluster_id]) for c in scope_clusters
-                ),
-                () if placements is None else placements.unclustered.get(scope_id, ()),
-            )
-        )
-    if not any(scope.units for scope in scopes):
-        raise DataError(
-            f"no cluster of {cfg.manifest} has a member to read; check placements_dir "
-            "or raise limit_clusters"
-        )
-    counts = support_steps.passage_counts(
-        [u for scope in scopes for u in (*scope.units, *scope.unclustered)],
+    prepared = stage.prepare(
+        index,
         texts,
-        settings=cfg.support,
+        cluster_ids,
+        placements=placements,
+        sampling=cfg.sampling,
+        naming=cfg.naming,
+        support=cfg.support,
+        seed=cfg.seed,
     )
-    estimates = [
-        steps.estimate(scope, counts, naming=cfg.naming, support=cfg.support)
-        for scope in scopes
-    ]
-    estimate = steps.Estimate(
-        stage_a=sum(e.stage_a for e in estimates),
-        stage_b=sum(e.stage_b for e in estimates),
-        unclustered=sum(e.unclustered for e in estimates),
-    )
-    steps.check_estimate(estimate, settings=cfg.support)
     writer = WriterFactory.from_config(cfg.writer)
     decider = DeciderFactory.from_config(cfg.decider)
-    first = next(scope.units[0] for scope in scopes if scope.units)
+    first = next(scope.units[0] for scope in prepared.scopes if scope.units)
     _check_models(writer, decider, prompts, texts[first.representative_id], cfg)
 
     run_dir = runs.start_run(
         cfg, name=cfg.run_name, runs_dir=paths.RUNS_DIR, repo=paths.ROOT
     )
-    start_s = time.perf_counter()
-    log.info(
-        "naming_started",
-        scopes=len(scopes),
-        stage_a_at_most=estimate.stage_a,
-        stage_b_at_most=estimate.stage_b,
-        unclustered_at_most=estimate.unclustered,
-    )
-    results = []
-    for scope in scopes:
-        result = loop.name_scope(
-            scope,
-            texts,
-            writer=writer,
-            decider=decider,
-            prompts=prompts,
-            naming=cfg.naming,
-            support=cfg.support,
-            info=info,
-            with_sources=manifest.messages.source_column is not None,
-            concurrency=cfg.concurrency,
-            rngs=generators,
-            max_failed_share=cfg.max_failed_share,
-        )
-        log.info(
-            "scope_named",
-            scope=scope.id,
-            clusters=len(scope.clusters),
-            families=len(scope.units),
-            unclustered=len(scope.unclustered),
-            candidates=len(result.candidates),
-            decisions=asdict(result.decisions),
-        )
-        results.append(result)
-    scoped = {c.cluster_id: r for r in results for c in r.scope.clusters}
-    clusters = [
-        steps.cluster_figures(cid, len(search.members(index, cid)), scoped.get(cid))
-        for cid in cluster_ids
-    ]
-    summary = steps.summarise(
-        results, clusters, elapsed_s=time.perf_counter() - start_s
-    )
-    report.write(results, clusters, summary, run_dir)
+    summary = stage.name(
+        prepared,
+        index,
+        texts,
+        info,
+        writer=writer,
+        decider=decider,
+        prompts=prompts,
+        naming=cfg.naming,
+        support=cfg.support,
+        with_sources=manifest.messages.source_column is not None,
+        concurrency=cfg.concurrency,
+        max_failed_share=cfg.max_failed_share,
+        run_dir=run_dir,
+    ).summary
     log.info(
         "name_clusters_finished",
         run_dir=str(run_dir),

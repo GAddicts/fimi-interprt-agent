@@ -17,8 +17,6 @@ read_unclustered=false) and summary.json.
 """
 
 import logging
-import time
-from collections.abc import Sequence
 from typing import Any
 
 import click
@@ -37,7 +35,6 @@ from fimi_interprt_agent.pipeline.inputs.index import loading as index_loading
 from fimi_interprt_agent.pipeline.inputs.index import search
 from fimi_interprt_agent.pipeline.inputs.manifests import loading as manifest_loading
 from fimi_interprt_agent.pipeline.inputs.taxonomies import loading as taxonomy_loading
-from fimi_interprt_agent.pipeline.models.decisions import asking
 from fimi_interprt_agent.pipeline.models.decisions.base import (
     Decider,
     DeciderFactory,
@@ -45,8 +42,7 @@ from fimi_interprt_agent.pipeline.models.decisions.base import (
     DecisionRefused,
     Question,
 )
-from fimi_interprt_agent.pipeline.steps.placement import loop, report, steps
-from fimi_interprt_agent.pipeline.steps.sampling import families, sets
+from fimi_interprt_agent.pipeline.steps.placement import stage, steps
 from fimi_interprt_agent.pipeline.steps.sampling import report as sampling_report
 
 # Loads .env and sets PROJECT_ROOT for ${oc.env:...} in configs.
@@ -87,101 +83,43 @@ def main(dict_cfg: DictConfig) -> None:
     if system_two is not None:
         _check_decider(system_two, key="system_two", text=first_text, question=question)
 
-    count = cfg.placement.messages_per_cluster
-    samples: dict[str, list[str]] = {}
-    found: dict[str, tuple[families.Family, ...]] = {}
-    for cid in cluster_ids:
-        drawn = sets.draw(
-            index,
-            texts,
-            cid,
-            settings=cfg.sampling,
-            rng=sets.cluster_rng(cfg.seed, cid),
-        )
-        # A cluster too small for a reading set is read from its first members.
-        ids = drawn.reading or search.members(index, cid)
-        samples[cid] = [texts[message_id] for message_id in ids[:count]]
-        found[cid] = families.group(
-            index,
-            texts,
-            cid,
-            duplicate_similarity=cfg.sampling.duplicate_similarity,
-        )
-
-    reading: dict[str | None, Sequence[families.Family]] = {**found}
-    if cfg.read_unclustered:
-        alone = manifest_loading.unclustered(manifest)
-        if alone:
-            reading[None] = families.group_texts(alone, texts)
+    prepared = stage.prepare(
+        manifest,
+        index,
+        texts,
+        cluster_ids,
+        sampling=cfg.sampling,
+        placement=cfg.placement,
+        seed=cfg.seed,
+        read_unclustered=cfg.read_unclustered,
+    )
 
     run_dir = runs.start_run(
         cfg, name=cfg.run_name, runs_dir=paths.RUNS_DIR, repo=paths.ROOT
     )
-    start_s = time.perf_counter()
-    log.info(
-        "members_reading",
-        clusters=len(cluster_ids),
-        families=sum(len(f) for f in found.values()),
-        unclustered_families=len(reading.get(None, ())),
-    )
-    readings = loop.read_members(
-        reading,
+    placed = stage.place(
+        prepared,
         texts,
         taxonomy=taxonomy,
         system_one=system_one,
-        with_examples=cfg.placement.with_examples,
-        passage_chars=cfg.placement.passage_chars,
+        system_two=system_two,
+        settings=cfg.placement,
         concurrency=cfg.concurrency,
+        max_failed_share=cfg.max_failed_share,
+        run_dir=run_dir,
     )
-    read_elapsed_s = time.perf_counter() - start_s
-    asking.check_failed(
-        sum(r.failed for r in readings.values()),
-        sum(r.calls for r in readings.values()),
-        phase="reading the topics of members and of messages in no cluster",
-        max_share=cfg.max_failed_share,
-    )
-    placements = []
-    for cid in cluster_ids:
-        placement = loop.place_cluster(
-            cid,
-            readings[cid],
-            sample=samples[cid],
-            texts=texts,
-            taxonomy=taxonomy,
-            system_one=system_one,
-            system_two=system_two,
-            settings=cfg.placement,
-            concurrency=cfg.concurrency,
-        )
-        log.info(
-            "cluster_placed",
-            cluster_id=cid,
-            outcome=placement.outcome,
-            answered_by=placement.answered_by,
-            on_topic_count=placement.on_topic_count,
-        )
-        placements.append(placement)
-    messages = [m for cid in cluster_ids for m in readings[cid].messages]
-    unclustered = readings[None].messages if None in readings else ()
-    summary = report.write(
-        placements,
-        messages,
-        run_dir,
-        read_elapsed_s=read_elapsed_s,
-        unclustered=unclustered,
-    )
-    elapsed_s = time.perf_counter() - start_s
+    summary = placed.summary
     log.info(
         "place_clusters_finished",
         run_dir=str(run_dir),
         system_one=system_one.kind,
         system_two=None if system_two is None else system_two.kind,
-        clusters=len(placements),
+        clusters=len(placed.placements),
         system_two_calls=summary.system_two_calls,
-        elapsed_s=round(elapsed_s, 1),
+        elapsed_s=round(placed.elapsed_s, 1),
     )
 
-    _echo(summary, read_elapsed_s=read_elapsed_s, elapsed_s=elapsed_s)
+    _echo(summary, read_elapsed_s=placed.read_elapsed_s, elapsed_s=placed.elapsed_s)
     click.echo(f"results in {run_dir}")
 
 

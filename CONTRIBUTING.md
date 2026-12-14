@@ -36,6 +36,7 @@ flowchart TD
         nsteps["pipeline/steps/naming/steps.py<br/>scopes, shown texts, requests, summary"]:::pure
         nloop["pipeline/steps/naming/loop.py<br/>proposes per cluster, assigns, selects for one scope"]:::side
         nreport["pipeline/steps/naming/report.py<br/>reads prompt, phrases and placements; writes the tables"]:::side
+        nstage["pipeline/steps/naming/stage.py<br/>the naming stage the commands share: scopes, estimate, names, writes"]:::side
         passages["pipeline/steps/sampling/passages.py<br/>splits a text into passages"]:::pure
         ssteps["pipeline/steps/support/steps.py<br/>verdicts, greedy cover, statuses, figures"]:::pure
         sloop["pipeline/steps/support/loop.py<br/>asks System 1 about every passage and candidate"]:::side
@@ -44,6 +45,13 @@ flowchart TD
         psteps["pipeline/steps/placement/steps.py<br/>questions, member topics, drop and outcome rules"]:::pure
         ploop["pipeline/steps/placement/loop.py<br/>reads every family with System 1, places clusters, asks System 2 only if set"]:::side
         preport["pipeline/steps/placement/report.py<br/>writes placements, member topics and summary"]:::side
+        pstage["pipeline/steps/placement/stage.py<br/>the placement stage the commands share: samples, places, writes"]:::side
+        esteps["pipeline/steps/evidence/steps.py<br/>sentences, texts and quotes picked, status"]:::pure
+        eloop["pipeline/steps/evidence/loop.py<br/>System 1 picks a sentence per group of a text, then reads it alone"]:::side
+        ereport["pipeline/steps/evidence/report.py<br/>reads narratives and support, writes evidence"]:::side
+        msteps["pipeline/steps/summary/steps.py<br/>request, checks of a summary"]:::pure
+        mloop["pipeline/steps/summary/loop.py<br/>asks the writer, again while a check fails"]:::side
+        mreport["pipeline/steps/summary/report.py<br/>reads the prompt, writes narratives, trace, figures"]:::side
         cli --> config
         cli --> paths
         config --> decisions
@@ -71,6 +79,8 @@ flowchart TD
         nsteps --> ssteps
         nsteps --> passages
         cli --> nreport --> nsteps
+        cli --> nstage --> nloop
+        nstage --> nreport
         nreport --> sreport2 --> ssteps
         cli --> sloop
         cli --> sreport2
@@ -84,6 +94,17 @@ flowchart TD
         ploop --> asking
         ploop --> passages
         cli --> preport --> psteps
+        cli --> pstage --> ploop
+        pstage --> preport
+        config --> esteps
+        cli --> eloop --> esteps --> ssteps
+        eloop --> asking
+        cli --> ereport --> esteps
+        config --> msteps
+        cli --> mloop --> msteps --> esteps
+        msteps --> nsteps
+        mloop --> writers
+        cli --> mreport --> msteps
     end
     nuikit["nuikit<br/>config, configgen, registry, errors,<br/>logging, runs, seeding"]:::kit
     project --> nuikit
@@ -121,7 +142,16 @@ about every family representative of every cluster, and of the messages in no cl
 cluster below the cutoff, with its on-topic messages (else that cluster is `unsure`), and `report.py` writes
 the placements and one row per member and per message in no cluster. The `cascade`
 decider kind asks a first decider and passes the question to a second below its cutoff; `Decision.decided_by` records
-the kind that answered. `Decider.decide_all` asks several questions about one text; the `systemone` kind sends them
+the kind that answered. `evidence` splits the same way: `steps.py` splits a passage into
+sentences with their offsets, builds the question which sentence states a claim, picks a narrative's supporting texts (one per duplicate family, the surest first,
+distinct sources first) and its quotes (the best sentence of each text from a cutoff, distinct sources first) and
+gives it its status; `loop.py` has System 1 pick the likeliest sentence of each text (`method=pick`) or take every
+sentence (`method=every`), then asks about each candidate read alone, one call for every narrative that may quote it;
+and `report.py` reads a naming run's narratives and assignments and writes the quotes. `summary` sits above `naming`,
+whose word count, phrase list and prompt versions it reuses: `steps.py` builds the writer's request from the
+narrative and its quotes alone and checks a summary's length, attribution, numbers and words that talk about sources; `loop.py` asks again with the reasons; `report.py`
+adds the evidence and summary columns to the narratives. `stage.py` in `placement` and in `naming` runs
+each stage as `place-clusters`, `name-clusters` and `interpret` all call it. `Decider.decide_all` asks several questions about one text; the `systemone` kind sends them
 in one call, which the decision model answers about seven times faster than one call per question.
 
 The agent never embeds: the clustering tool supplies the embeddings. An old stored run has none, so
@@ -138,7 +168,7 @@ are not published.
 Dependencies point down: `cli` > `config` > `evaluation` > `pipeline` > `paths`. `evaluation` may import `pipeline`;
 `pipeline` never imports `evaluation` or `cli`. Inside `pipeline`, `steps` > `models | inputs`; inside each group:
 
-- `steps`: `naming | placement` > `support` > `sampling`;
+- `steps`: `summary` > `naming | placement | evidence` > `support` > `sampling`;
 - `models`: `decisions | writers`;
 - `inputs`: `index` > `manifests | taxonomies`;
 - `evaluation`: `comparison` > `stored_runs`.
@@ -169,6 +199,7 @@ configs/                  Hydra YAML; generated files say so in their first line
   name_clusters.yaml      entry config of fimi-interprt-agent-name-clusters
   place_clusters.yaml     entry config of fimi-interprt-agent-place-clusters; picks two deciders, decider@system_one and decider@system_two (built only with placement.ask_system_two)
   match_narratives.yaml   entry config of fimi-interprt-agent-match-narratives; picks System 1 as decider@system_one
+  interpret.yaml          entry config of fimi-interprt-agent-interpret; picks decider@system_one, decider@system_two and the writer
   defaults/<command>.yaml every setting of a command's schema with its default (generated)
   decider/<kind>.yaml     each decider kind with its defaults, selected by decider=<kind> (generated)
   writer/<kind>.yaml      each writer kind with its defaults, selected by writer=<kind> (generated); haiku.yaml is a preset
@@ -188,8 +219,10 @@ src/fimi_interprt_agent/
     steps/                the domain logic of the commands
       sampling/           a cluster's sets: families.py groups duplicates, sets.py draws, figures.py sums up, passages.py splits long texts, report.py writes
       support/            assign texts to narratives and select a cover: steps.py decides, loop.py asks System 1, report.py reads and writes tables
-      naming/             name clusters: steps.py forms scopes and requests, loop.py proposes, assigns and selects for one scope, report.py writes
-      placement/          place clusters: steps.py builds questions and decides, loop.py places one cluster, report.py writes
+      naming/             name clusters: steps.py forms scopes and requests, loop.py proposes, assigns and selects for one scope, report.py writes, stage.py runs the stage for every command
+      placement/          place clusters: steps.py builds questions and decides, loop.py places one cluster, report.py writes, stage.py runs the stage for every command
+      evidence/           quote narratives: steps.py splits sentences and picks, loop.py asks System 1, report.py reads and writes tables
+      summary/            summarise narratives: steps.py counts figures and checks, loop.py asks the writer, report.py writes
   evaluation/             offline checks of the pipeline
     stored_runs/          stored run of the old pipeline: model.py holds the records, loading.py reads the parquet tables, selection.py chooses the messages to export, exporting.py writes them as a manifest
     comparison/           compare readers: questions.py builds items, agreement.py compares, report.py asks and writes
@@ -203,7 +236,8 @@ notebooks/                exploration only, outputs stripped; reference/ for thi
 .claude/                  settings.json enables the plugins; rules/ holds the template's rules
 prompts/                  product content, not Python
   propose.md              system prompt of the proposing step
-  attribution_phrases.txt wordings a narrative must not hold (spec F30): substrings, `re:` regular expressions
+  summarise.md            system prompt of the summary step
+  attribution_phrases.txt wordings a narrative or summary must not hold (spec F30): substrings, `re:` regular expressions
 docs/                     product spec and its HTML page
 runs/ data/               gitignored
 ```
