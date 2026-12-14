@@ -2,7 +2,7 @@
 
 Every value in the dump is a JSON string, because `bq` writes it so. This script
 types the values and writes the five parquet tables that
-`fimi_interprt_agent.stored_runs.loading.load` reads, for each run in
+`fimi_interprt_agent.evaluation.stored_runs.loading.load` reads, for each run in
 `chosen_runs.txt`. A run folder that already holds all five tables is skipped
 unless `--force` is given.
 

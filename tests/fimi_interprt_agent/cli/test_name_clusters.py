@@ -9,8 +9,8 @@ from hydra import compose, initialize_config_dir
 
 from fimi_interprt_agent import paths
 from fimi_interprt_agent.cli import name_clusters
-from fimi_interprt_agent.manifests import loading
-from fimi_interprt_agent.manifests.schema import (
+from fimi_interprt_agent.pipeline.inputs.manifests import loading
+from fimi_interprt_agent.pipeline.inputs.manifests.schema import (
     ClustersPart,
     EmbeddingsPart,
     Manifest,

@@ -17,12 +17,14 @@ from nuikit.configgen import ConfigFile
 from nuikit.logging import LogFormat, LogLevel
 from nuikit.registry import KindConfig
 
-from fimi_interprt_agent.decisions.base import DeciderConfig, DeciderFactory
-from fimi_interprt_agent.embedders.base import EmbedderConfig, EmbedderFactory
-from fimi_interprt_agent.naming.steps import NamingConfig
-from fimi_interprt_agent.placement.steps import PlacementConfig
-from fimi_interprt_agent.sampling.sets import SamplingConfig
-from fimi_interprt_agent.writers.base import WriterConfig, WriterFactory
+from fimi_interprt_agent.pipeline.models.decisions.base import (
+    DeciderConfig,
+    DeciderFactory,
+)
+from fimi_interprt_agent.pipeline.models.writers.base import WriterConfig, WriterFactory
+from fimi_interprt_agent.pipeline.steps.naming.steps import NamingConfig
+from fimi_interprt_agent.pipeline.steps.placement.steps import PlacementConfig
+from fimi_interprt_agent.pipeline.steps.sampling.sets import SamplingConfig
 
 
 class EntryConfig(Schema):
@@ -72,23 +74,6 @@ class CompareReadersConfig(EntryConfig):
     @classmethod
     def _decider_by_kind(cls, data: Mapping[str, Any] | KindConfig) -> KindConfig:
         return DeciderFactory.validate(data)
-
-
-class ImportStoredRunConfig(EntryConfig):
-    """Entry config of `fimi-interprt-agent-import-stored-run`."""
-
-    stored_run_dir: Path = Field(description="five parquet tables of a stored run")
-    text: Literal["original", "translated"] = Field(
-        default="original",
-        description="original|translated; the one written to the run and embedded",
-    )
-    # SerializeAsAny keeps the kind's own fields in the run's config.yaml.
-    embedder: SerializeAsAny[EmbedderConfig]
-
-    @field_validator("embedder", mode="before")
-    @classmethod
-    def _embedder_by_kind(cls, data: Mapping[str, Any] | KindConfig) -> KindConfig:
-        return EmbedderFactory.validate(data)
 
 
 class SampleConfig(EntryConfig):
@@ -161,11 +146,6 @@ GENERATED = (
     ConfigFile("defaults/run.yaml", MainConfig),
     ConfigFile(
         "defaults/compare_readers.yaml", CompareReadersConfig, groups=("decider",)
-    ),
-    ConfigFile(
-        "defaults/import_stored_run.yaml",
-        ImportStoredRunConfig,
-        groups=("embedder",),
     ),
     ConfigFile("defaults/sample.yaml", SampleConfig),
     ConfigFile(

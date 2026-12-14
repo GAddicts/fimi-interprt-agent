@@ -44,14 +44,14 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from attrs import frozen
 
-from fimi_interprt_agent.manifests import loading
-from fimi_interprt_agent.manifests.schema import (
+from fimi_interprt_agent.paths import ROOT
+from fimi_interprt_agent.pipeline.inputs.manifests import loading
+from fimi_interprt_agent.pipeline.inputs.manifests.schema import (
     ClustersPart,
     EmbeddingsPart,
     Manifest,
     MessagesPart,
 )
-from fimi_interprt_agent.paths import ROOT
 
 CHECKPOINT_FILE = "pipeline_checkpoint.json"
 EMBEDDING_KIND = "sbert_embedding"

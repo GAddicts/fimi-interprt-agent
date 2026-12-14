@@ -24,14 +24,14 @@ from nuikit.errors import ConfigError, DataError, cli_boundary
 from nuikit.logging import configure_logging
 
 from fimi_interprt_agent import paths
-from fimi_interprt_agent.comparison import agreement, questions, report
 from fimi_interprt_agent.config import CompareReadersConfig
-from fimi_interprt_agent.decisions.base import (
+from fimi_interprt_agent.evaluation.comparison import agreement, questions, report
+from fimi_interprt_agent.evaluation.stored_runs import loading
+from fimi_interprt_agent.pipeline.models.decisions.base import (
     DeciderFactory,
     DecisionFailed,
     DecisionRefused,
 )
-from fimi_interprt_agent.stored_runs import loading
 
 # Loads .env and sets PROJECT_ROOT for ${oc.env:...} in configs.
 rootutils.setup_root(__file__, indicator=".project-root")

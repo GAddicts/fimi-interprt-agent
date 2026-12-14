@@ -25,19 +25,9 @@ dependencies = [
 fimi-interprt-agent-run = "fimi_interprt_agent.cli.run:main"
 fimi-interprt-agent-configs = "fimi_interprt_agent.cli.configs:main"
 fimi-interprt-agent-compare-readers = "fimi_interprt_agent.cli.compare_readers:main"
-fimi-interprt-agent-import-stored-run = "fimi_interprt_agent.cli.import_stored_run:main"
 fimi-interprt-agent-sample = "fimi_interprt_agent.cli.sample:main"
 fimi-interprt-agent-name-clusters = "fimi_interprt_agent.cli.name_clusters:main"
 fimi-interprt-agent-place-clusters = "fimi_interprt_agent.cli.place_clusters:main"
-
-[project.optional-dependencies]
-# The `sentence_transformers` embedder; the `hashing` one needs none of it.
-embeddings = [
-    "peft>=0.15.2",
-    "sentence-transformers>=6.3.0",
-    "torch>=2.8.0",
-    "transformers>=4.57.0",
-]
 
 [dependency-groups]
 dev = [
@@ -132,16 +122,63 @@ markers = ["integration: end-to-end runs that need external services or data"]
 root_packages = ["fimi_interprt_agent"]
 
 [[tool.importlinter.contracts]]
-name = "Layers: cli on top, paths at the bottom, every module placed"
+name = "Layers: cli on top, paths at the bottom, every group placed"
 type = "layers"
 containers = ["fimi_interprt_agent"]
 layers = [
     "cli",
     "config",
-    "naming | placement",
-    "comparison | sampling",
-    "decisions | embedders | stored_runs | index | writers",
-    "manifests | taxonomies",
+    "evaluation",
+    "pipeline",
     "paths",
+]
+exhaustive = true
+
+[[tool.importlinter.contracts]]
+name = "Layers of pipeline: steps above models and inputs, every module placed"
+type = "layers"
+containers = ["fimi_interprt_agent.pipeline"]
+layers = [
+    "steps",
+    "models | inputs",
+]
+exhaustive = true
+
+[[tool.importlinter.contracts]]
+name = "Layers of pipeline.steps: naming and placement above sampling"
+type = "layers"
+containers = ["fimi_interprt_agent.pipeline.steps"]
+layers = [
+    "naming | placement",
+    "sampling",
+]
+exhaustive = true
+
+[[tool.importlinter.contracts]]
+name = "Layers of pipeline.models: decisions and writers are siblings"
+type = "layers"
+containers = ["fimi_interprt_agent.pipeline.models"]
+layers = [
+    "decisions | writers",
+]
+exhaustive = true
+
+[[tool.importlinter.contracts]]
+name = "Layers of pipeline.inputs: index above manifests and taxonomies"
+type = "layers"
+containers = ["fimi_interprt_agent.pipeline.inputs"]
+layers = [
+    "index",
+    "manifests | taxonomies",
+]
+exhaustive = true
+
+[[tool.importlinter.contracts]]
+name = "Layers of evaluation: comparison above stored_runs"
+type = "layers"
+containers = ["fimi_interprt_agent.evaluation"]
+layers = [
+    "comparison",
+    "stored_runs",
 ]
 exhaustive = true

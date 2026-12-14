@@ -27,20 +27,20 @@ from nuikit.logging import configure_logging
 
 from fimi_interprt_agent import paths
 from fimi_interprt_agent.config import PlaceClustersConfig
-from fimi_interprt_agent.decisions.base import (
+from fimi_interprt_agent.pipeline.inputs.index import loading as index_loading
+from fimi_interprt_agent.pipeline.inputs.index import search
+from fimi_interprt_agent.pipeline.inputs.manifests import loading as manifest_loading
+from fimi_interprt_agent.pipeline.inputs.taxonomies import loading as taxonomy_loading
+from fimi_interprt_agent.pipeline.models.decisions.base import (
     Decider,
     DeciderFactory,
     DecisionFailed,
     DecisionRefused,
     Question,
 )
-from fimi_interprt_agent.index import loading as index_loading
-from fimi_interprt_agent.index import search
-from fimi_interprt_agent.manifests import loading as manifest_loading
-from fimi_interprt_agent.placement import loop, report, steps
-from fimi_interprt_agent.sampling import report as sampling_report
-from fimi_interprt_agent.sampling import sets
-from fimi_interprt_agent.taxonomies import loading as taxonomy_loading
+from fimi_interprt_agent.pipeline.steps.placement import loop, report, steps
+from fimi_interprt_agent.pipeline.steps.sampling import report as sampling_report
+from fimi_interprt_agent.pipeline.steps.sampling import sets
 
 # Loads .env and sets PROJECT_ROOT for ${oc.env:...} in configs.
 rootutils.setup_root(__file__, indicator=".project-root")

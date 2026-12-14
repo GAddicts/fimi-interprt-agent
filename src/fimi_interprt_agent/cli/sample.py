@@ -21,9 +21,9 @@ from nuikit.logging import configure_logging
 
 from fimi_interprt_agent import paths
 from fimi_interprt_agent.config import SampleConfig
-from fimi_interprt_agent.index import loading as index_loading
-from fimi_interprt_agent.manifests import loading as manifest_loading
-from fimi_interprt_agent.sampling import figures, report, sets
+from fimi_interprt_agent.pipeline.inputs.index import loading as index_loading
+from fimi_interprt_agent.pipeline.inputs.manifests import loading as manifest_loading
+from fimi_interprt_agent.pipeline.steps.sampling import figures, report, sets
 
 # Loads .env and sets PROJECT_ROOT for ${oc.env:...} in configs.
 rootutils.setup_root(__file__, indicator=".project-root")

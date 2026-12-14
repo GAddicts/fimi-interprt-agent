@@ -21,26 +21,25 @@ flowchart TD
         cli["cli/<br/>one module per console script"]:::side
         config["config.py<br/>entry config schemas"]:::pure
         paths["paths.py<br/>repository paths"]:::side
-        storedruns["stored_runs/<br/>loads a stored run's parquet tables"]:::side
-        manifests["manifests/<br/>schema.py: manifest format; loading.py: reads, writes, fingerprints"]:::side
-        index["index/<br/>search.py: nearest messages; loading.py: builds from a manifest"]:::side
-        decisions["decisions/<br/>family: deciders that answer closed questions"]:::side
-        questions["comparison/questions.py, verdicts.py, agreement.py<br/>items, verdicts, agreement"]:::pure
-        creport["comparison/report.py<br/>asks the decider, writes verdicts and agreement"]:::side
-        embedders["embedders/<br/>family: models that embed texts"]:::side
-        selection["stored_runs/selection.py<br/>chooses the messages to export"]:::pure
-        exporting["stored_runs/exporting.py<br/>writes a stored run as a manifest"]:::side
-        sets["sampling/families.py, sets.py, figures.py<br/>duplicate families, sample sets, figures"]:::pure
-        sreport["sampling/report.py<br/>reads texts, writes samples and figures"]:::side
-        writers["writers/<br/>family: models that write text to a schema"]:::side
-        asking["decisions/asking.py, questions.py<br/>asks many questions, the standard question"]:::side
-        nsteps["naming/steps.py<br/>requests, estimates, pass and confirm rules"]:::pure
-        nloop["naming/loop.py<br/>names one cluster with a writer and a reader"]:::side
-        nreport["naming/report.py<br/>reads prompts and phrases, writes narratives and trace"]:::side
-        taxonomies["taxonomies/<br/>schema.py: taxonomy format; loading.py: reads it"]:::side
-        psteps["placement/steps.py<br/>questions, aggregate, outcome rules"]:::pure
-        ploop["placement/loop.py<br/>places one cluster with System 1 and System 2"]:::side
-        preport["placement/report.py<br/>writes placements and summary"]:::side
+        storedruns["evaluation/stored_runs/<br/>loads a stored run's parquet tables"]:::side
+        manifests["pipeline/inputs/manifests/<br/>schema.py: manifest format; loading.py: reads, writes, fingerprints"]:::side
+        index["pipeline/inputs/index/<br/>search.py: nearest messages; loading.py: builds from a manifest"]:::side
+        decisions["pipeline/models/decisions/<br/>family: deciders that answer closed questions"]:::side
+        questions["evaluation/comparison/questions.py, verdicts.py, agreement.py<br/>items, verdicts, agreement"]:::pure
+        creport["evaluation/comparison/report.py<br/>asks the decider, writes verdicts and agreement"]:::side
+        selection["evaluation/stored_runs/selection.py<br/>chooses the messages to export"]:::pure
+        exporting["evaluation/stored_runs/exporting.py<br/>writes a stored run as a manifest"]:::side
+        sets["pipeline/steps/sampling/families.py, sets.py, figures.py<br/>duplicate families, sample sets, figures"]:::pure
+        sreport["pipeline/steps/sampling/report.py<br/>reads texts, writes samples and figures"]:::side
+        writers["pipeline/models/writers/<br/>family: models that write text to a schema"]:::side
+        asking["pipeline/models/decisions/asking.py, questions.py<br/>asks many questions, the standard question"]:::side
+        nsteps["pipeline/steps/naming/steps.py<br/>requests, estimates, pass and confirm rules"]:::pure
+        nloop["pipeline/steps/naming/loop.py<br/>names one cluster with a writer and a reader"]:::side
+        nreport["pipeline/steps/naming/report.py<br/>reads prompts and phrases, writes narratives and trace"]:::side
+        taxonomies["pipeline/inputs/taxonomies/<br/>schema.py: taxonomy format; loading.py: reads it"]:::side
+        psteps["pipeline/steps/placement/steps.py<br/>questions, aggregate, outcome rules"]:::pure
+        ploop["pipeline/steps/placement/loop.py<br/>places one cluster with System 1 and System 2"]:::side
+        preport["pipeline/steps/placement/report.py<br/>writes placements and summary"]:::side
         cli --> config
         cli --> paths
         config --> decisions
@@ -50,8 +49,6 @@ flowchart TD
         index --> manifests
         cli --> creport --> questions
         creport --> decisions
-        config --> embedders
-        cli --> embedders
         cli --> selection
         cli --> exporting --> manifests
         exporting --> selection
@@ -89,7 +86,7 @@ flowchart TD
 
 `fimi_interprt_agent` holds this project's code and nothing else. Each seam keeps the two colours apart,
 so a dry run can execute the pure half for real.
-`comparison` shows the split: `questions.py`, `verdicts.py` and `agreement.py` decide, `report.py` calls the decider
+`evaluation/comparison` shows the split: `questions.py`, `verdicts.py` and `agreement.py` decide, `report.py` calls the decider
 and writes. A `decisions` kind is
 effectful (it calls a model), but its request building and reply parsing are pure module functions that the unit
 tests cover. `sampling` splits the same way: `families.py`, `sets.py` and `figures.py` decide from an index and a
@@ -104,8 +101,10 @@ parsing in pure module functions. `placement` splits the same way: `steps.py` bu
 questions from a taxonomy, aggregates a cluster's answers (mean probability per answer) and holds the outcome rules,
 `loop.py` asks System 1 per message and System 2 once per uncertain cluster, and `report.py` writes. The `cascade`
 decider kind asks a first decider and passes the question to a second below its cutoff; `Decision.decided_by` records
-the kind that answered. An `embedders` kind that loads a model imports its library at the first `embed` call; the `embeddings` extra in `pyproject.toml` holds
-those libraries.
+the kind that answered.
+
+The agent never embeds: the clustering tool supplies the embeddings. An old stored run has none, so
+`scripts/import_stored_run.py` embeds it once, with its own dependencies, and writes it with `evaluation.stored_runs`.
 
 `nuikit` is the library every project from the template builds on: what schemas and families extend, and what an
 entry point sets up before it runs. `[tool.uv.sources]` pins its release tag; `copier update` moves the pin when the
@@ -115,12 +114,19 @@ are not published.
 
 ## Import layers
 
-Dependencies point down: `cli` > `config` > `naming | placement` > `comparison | sampling` >
-`decisions | embedders | stored_runs | index | writers` > `manifests | taxonomies` > `paths`. Siblings joined by `|` never import each other, and any layer may import `nuikit`.
-The import-linter contract in `pyproject.toml` enforces the order. It is exhaustive, so a new subpackage fails
-`make check` until it is placed in `layers`: a domain goes between `config` and `paths`, as a sibling of the domains
-it doesn't import or in a layer above them. A standalone subpackage (a proxy, a client) also gets a `forbidden`
-contract that keeps it from importing the rest of the package except `paths` (ARC-1).
+Dependencies point down: `cli` > `config` > `evaluation` > `pipeline` > `paths`. `evaluation` may import `pipeline`;
+`pipeline` never imports `evaluation` or `cli`. Inside `pipeline`, `steps` > `models | inputs`; inside each group:
+
+- `steps`: `naming | placement` > `sampling`;
+- `models`: `decisions | writers`;
+- `inputs`: `index` > `manifests | taxonomies`;
+- `evaluation`: `comparison` > `stored_runs`.
+
+Siblings joined by `|` never import each other, and any layer may import `nuikit`.
+The import-linter contracts in `pyproject.toml`, one per container, enforce the order. Each is exhaustive, so a new
+subpackage fails `make check` until it is placed in `layers`: a domain goes into the group it belongs to, as a
+sibling of the domains it doesn't import or in a layer above them. A standalone subpackage (a proxy, a client) also
+gets a `forbidden` contract that keeps it from importing the rest of the package except `paths` (ARC-1).
 
 ## Main run
 
@@ -143,29 +149,33 @@ configs/                  Hydra YAML; generated files say so in their first line
   place_clusters.yaml     entry config of fimi-interprt-agent-place-clusters; picks two deciders, decider@system_one and decider@system_two
   defaults/<command>.yaml every setting of a command's schema with its default (generated)
   decider/<kind>.yaml     each decider kind with its defaults, selected by decider=<kind> (generated)
-  embedder/<kind>.yaml    each embedder kind with its defaults, selected by embedder=<kind> (generated)
   writer/<kind>.yaml      each writer kind with its defaults, selected by writer=<kind> (generated); haiku.yaml is a preset
-  import_stored_run.yaml, sample.yaml  entry configs of the two commands of the same names
+  sample.yaml             entry config of fimi-interprt-agent-sample
   hydra/default.yaml      a run gets no Hydra files; the app writes runs/
 src/fimi_interprt_agent/
   cli/                    one module per console script: the composition roots
   config.py               entry config schemas + GENERATED (files `make configs` writes)
-  stored_runs/            stored run of the old pipeline: model.py holds the records, loading.py reads the parquet tables, selection.py chooses the messages to export, exporting.py writes them as a manifest
-  decisions/              family: deciders that answer a closed question about a text (constant, systemone, anthropic, cascade); asking.py asks many at once, questions.py holds the standard questions
-  writers/                family: models that write text to a JSON schema (scripted, anthropic)
-  naming/                 name clusters: steps.py builds requests and decides, loop.py names one cluster, report.py writes
-  placement/              place clusters: steps.py builds questions and decides, loop.py places one cluster, report.py writes
-  taxonomies/             an analyst's taxonomy: schema.py is the format (topics, subtopics, noise), loading.py reads it
-  comparison/             compare readers: questions.py builds items, agreement.py compares, report.py asks and writes
-  manifests/              manifest of a clustering run: schema.py is the format, loading.py reads, writes and fingerprints it
-  index/                  nearest-message search: search.py is pure numpy, loading.py builds the index from a manifest
-  embedders/              family: models that embed texts (hashing, sentence_transformers, openai)
-  sampling/               a cluster's sets: families.py groups duplicates, sets.py draws, figures.py sums up, report.py writes
+  pipeline/               the stages of the agent, in three groups
+    inputs/               what the stages read
+      manifests/          manifest of a clustering run: schema.py is the format, loading.py reads, writes and fingerprints it
+      taxonomies/         an analyst's taxonomy: schema.py is the format (topics, subtopics, noise), loading.py reads it
+      index/              nearest-message search: search.py is pure numpy, loading.py builds the index from a manifest
+    models/               what the stages call
+      decisions/          family: deciders that answer a closed question about a text (constant, systemone, anthropic, cascade); asking.py asks many at once, questions.py holds the standard questions
+      writers/            family: models that write text to a JSON schema (scripted, anthropic)
+    steps/                the domain logic of the commands
+      sampling/           a cluster's sets: families.py groups duplicates, sets.py draws, figures.py sums up, report.py writes
+      naming/             name clusters: steps.py builds requests and decides, loop.py names one cluster, report.py writes
+      placement/          place clusters: steps.py builds questions and decides, loop.py places one cluster, report.py writes
+  evaluation/             offline checks of the pipeline
+    stored_runs/          stored run of the old pipeline: model.py holds the records, loading.py reads the parquet tables, selection.py chooses the messages to export, exporting.py writes them as a manifest
+    comparison/           compare readers: questions.py builds items, agreement.py compares, report.py asks and writes
   paths.py                repository paths, from the .project-root marker
 tests/                    mirrors src/ module by module
   test_invariants.py      configs compose and are fresh, kinds build, import layers hold
   integration/            end to end, `-m integration`
-scripts/                  exploratory or one-time runnables, never imported; rerun ones become cli/ commands
+scripts/                  exploratory or one-time runnables, never imported; rerun ones become cli/ commands; import_stored_run.py embeds an old stored run once
+deploy/                   how things run on a machine, not Python: serve_decision_model.sh starts the vLLM server in Docker
 notebooks/                exploration only, outputs stripped; reference/ for third-party notebooks
 .claude/                  settings.json enables the plugins; rules/ holds the template's rules
 prompts/                  product content, not Python
@@ -181,7 +191,7 @@ A family is a concept with several implementations chosen by a config `kind`. Th
 `add-family-item` skills walk through adding one.
 
 ```text
-src/fimi_interprt_agent/<family>/
+src/fimi_interprt_agent/pipeline/models/<family>/
   base.py        <Family> (attrs ABC), <Family>Config, <Family>Factory (config_group = "<family>")
   items/
     __init__.py  import_submodules(__name__)
@@ -213,11 +223,10 @@ so they see every family even before any code uses it.
 
 | to add | create | and |
 |---|---|---|
-| a family | `src/fimi_interprt_agent/<family>/base.py` + `items/` | place it in the import-linter `layers`; `make configs` |
-| a decider | `src/fimi_interprt_agent/decisions/items/<kind>.py` | `make configs`; select it with `decider=<kind>` |
-| a writer | `src/fimi_interprt_agent/writers/items/<kind>.py` | `make configs`; select it with `writer=<kind>` |
-| an embedder | `src/fimi_interprt_agent/embedders/items/<kind>.py`; a Hugging Face model takes a commit sha as revision (RUN-3) | `make configs`; select it with `embedder=<kind>` |
-| an item | `src/fimi_interprt_agent/<family>/items/<kind>.py` | `make configs` |
+| a family | `src/fimi_interprt_agent/pipeline/models/<family>/base.py` + `items/` | place it in the `layers` of the `pipeline.models` contract; `make configs` |
+| a decider | `src/fimi_interprt_agent/pipeline/models/decisions/items/<kind>.py` | `make configs`; select it with `decider=<kind>` |
+| a writer | `src/fimi_interprt_agent/pipeline/models/writers/items/<kind>.py` | `make configs`; select it with `writer=<kind>` |
+| an item | `src/fimi_interprt_agent/pipeline/models/<family>/items/<kind>.py` | `make configs` |
 | an entry config | a schema in `config.py` listed in `GENERATED` as `defaults/<command>.yaml`, and `configs/<command>.yaml` composing it | a `cli/<command>.py` and a console script |
 | a setting | a field with a default on the schema, described only if its name leaves something open (DOC-7) | `make configs` |
 

@@ -7,5 +7,5 @@ defaults:
   - hydra: default
   - _self_
 
-# The manifest `fimi-interprt-agent-import-stored-run run_name=stored_run` writes.
+# The manifest `scripts/import_stored_run.py` writes.
 manifest: ${oc.env:PROJECT_ROOT}/runs/stored_run/manifest.json

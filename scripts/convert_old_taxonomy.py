@@ -16,7 +16,7 @@ from pathlib import Path
 
 import yaml
 
-from fimi_interprt_agent.taxonomies import loading
+from fimi_interprt_agent.pipeline.inputs.taxonomies import loading
 
 
 def convert(old: dict[str, dict[str, str]]) -> dict[str, object]:

@@ -28,7 +28,8 @@ to release tags. A cloud session loads no plugins; there AGENTS.md sends Claude 
 
 ## Daily workflow
 
-1. Import a stored run: `uv run fimi-interprt-agent-import-stored-run stored_run_dir=<db> run_name=stored_run`.
+1. Import a stored run, once per old run, with the script `scripts/import_stored_run.py` (see its docstring for the
+   command): it embeds the messages and writes a manifest into a folder you name, such as `runs/stored_run`.
 2. Sample each cluster's sets: `uv run fimi-interprt-agent-sample`, which reads that run's manifest.
 3. Compare readers: `uv run fimi-interprt-agent-compare-readers stored_run_dir=<db> run_name=<name>`.
 4. Name clusters: `uv run fimi-interprt-agent-name-clusters writer=haiku decider=systemone decider.model=<model>`.
@@ -47,8 +48,7 @@ A sweep needs a run name that differs for each job:
 |---|---|
 | `uv run fimi-interprt-agent-run` | validate the config, seed, start a run directory |
 | `uv run fimi-interprt-agent-compare-readers stored_run_dir=<db> run_name=<name>` | ask one decider (`decider=constant\|systemone\|haiku`; `text=translated` shows it the translation) whether sampled messages of a stored run state their cluster's narrative; writes `verdicts.parquet` and `agreement.json`, compared with each earlier run in `'against=[<name>]'` |
-| `uv run fimi-interprt-agent-import-stored-run stored_run_dir=<db> run_name=stored_run` | write a stored run as a manifest with `messages.parquet`, `clusters.parquet` and `embeddings.npz`; `embedder=hashing` (default, free) or `embedder=sentence_transformers` (needs `uv sync --extra embeddings`; downloads the pinned model) or `embedder=openai` (an OpenAI-compatible server; `embedder.model` and `embedder.revision` have no default), `text=translated` embeds the translations |
-| `uv run fimi-interprt-agent-sample manifest=<manifest.json>` | draw each cluster's reading, revise, confirm, near and far sets (`sampling.*` settings); writes `samples.parquet` and `sampling.json`. The default manifest is the one `run_name=stored_run` above writes |
+| `uv run fimi-interprt-agent-sample manifest=<manifest.json>` | draw each cluster's reading, revise, confirm, near and far sets (`sampling.*` settings); writes `samples.parquet` and `sampling.json`. The default manifest is the one the import script writes into `runs/stored_run` |
 | `uv run fimi-interprt-agent-name-clusters manifest=<manifest.json>` | write one sentence per cluster with a writer (`writer=scripted` default and free, `writer=haiku` pays), test, revise and confirm it with a reader (`decider=...`), and look for a second claim (`naming.*` settings; `limit_clusters=N` for a trial); a sentence outside `naming.min_words`..`naming.max_words` is asked for again up to `naming.length_retries` times, and one matching `prompts/attribution_phrases.txt` once; writes `narratives.parquet` (with `words`, `length_ok`, `attribution_flag` per cluster), `trace.jsonl` (message ids, never texts; `retry` marks a write asked again) and `summary.json`. The prompts are `prompts/*.md` |
 | `uv run fimi-interprt-agent-place-clusters manifest=<manifest.json> taxonomy=<taxonomy.yaml>` | place each cluster in a taxonomy topic (and subtopic), or drop it as a noise category or `other`, or leave it `unsure`. System 1 (`decider@system_one=<kind>`) answers the topic question for up to `placement.messages_per_cluster` messages of the cluster's reading set (a cluster too small for one: its first members); its mean probabilities stand when they give a topic with confidence from `placement.cutoff` on. Otherwise System 2 (`decider@system_two=<kind>`, such as `haiku`) answers once for all those messages; a cluster leaves only when System 2 answers `other`, and System 1 then names its noise category. Both default to `constant`, free; writes `placements.parquet` (no texts) and `summary.json`. The taxonomy file comes from `scripts/convert_old_taxonomy.py OLD_TOPICS_YAML data/taxonomies/ukraine_weekly.yaml` |
 | `uv run fimi-interprt-agent-configs` | regenerate `configs/` from the config schemas (`--check` only reports) |
@@ -58,7 +58,7 @@ A sweep needs a run name that differs for each job:
 
 `configs/defaults/<command>.yaml` lists every setting of a command with its default, commented where the options or
 meaning are not obvious. It is generated from the schemas in `src/fimi_interprt_agent/config.py`, so it is never
-edited. Each command has its own entry config in `configs/`: `run.yaml`, `import_stored_run.yaml`, `sample.yaml`,
+edited. Each command has its own entry config in `configs/`: `run.yaml`, `sample.yaml`,
 `compare_readers.yaml`, `name_clusters.yaml` and `place_clusters.yaml`.
 To change a value:
 
