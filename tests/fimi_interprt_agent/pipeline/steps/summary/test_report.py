@@ -18,7 +18,7 @@ def test_narratives_keep_their_columns_and_gain_evidence_and_summary(
     write_table(
         tmp_path, "n", {"id": ["a", "b"], "status": ["selected", "unsupported"]}
     )
-    evidence = Evidence("a", "ok", (), 2, 3, 3, 6, None, 6, 0, 0, 0)
+    evidence = Evidence("a", "ok", (), 2, 3, 3, 6, None, 6, 6, 0, 0, 0)
     result = SummaryResult("a", "Text.", "check_failed", ("words", "numbers"), 3, 1, 1)
 
     report.write_narratives(
@@ -46,7 +46,7 @@ def test_narratives_keep_their_columns_and_gain_evidence_and_summary(
 def test_writing_narratives_twice_replaces_the_added_columns(tmp_path, write_table):
     write_table(tmp_path, "n", {"id": ["a"]})
     path = tmp_path / "n.parquet"
-    evidence = Evidence("a", "thin", (), 0, 0, 0, 0, None, 0, 0, 0, 0)
+    evidence = Evidence("a", "thin", (), 0, 0, 0, 0, None, 0, 0, 0, 0, 0)
 
     report.write_narratives([evidence], [], source=path, dest=path)
     report.write_narratives([], [], source=path, dest=path)

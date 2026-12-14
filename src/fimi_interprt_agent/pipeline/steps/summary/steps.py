@@ -1,13 +1,13 @@
-"""Pure steps of the summary: figures, the writer's request, the checks of a reply."""
+"""Pure steps of the summary: the writer's request and the checks of a reply."""
 
 import re
+import statistics
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import date
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from attrs import frozen
-from pydantic import Field, NonNegativeInt, PositiveInt
+from pydantic import Field, NonNegativeInt, PositiveInt, StringConstraints
 
 from nuikit.config import Schema
 
@@ -17,12 +17,11 @@ from fimi_interprt_agent.pipeline.models.writers.base import (
     WriteRequest,
     Written,
 )
-from fimi_interprt_agent.pipeline.steps.evidence.steps import Quote, Supporter
+from fimi_interprt_agent.pipeline.steps.evidence.steps import Quote
 from fimi_interprt_agent.pipeline.steps.naming import steps as naming_steps
 from fimi_interprt_agent.pipeline.steps.naming.steps import Phrase, Prompt
-from fimi_interprt_agent.pipeline.steps.support.steps import MessageInfo
 
-type Check = Literal["words", "attribution", "numbers"]
+type Check = Literal["words", "attribution", "numbers", "source_talk"]
 type SummaryStatus = Literal["ok", "check_failed", "refused", "failed", "no_quotes"]
 
 _SUMMARY_STATUSES: tuple[SummaryStatus, ...] = (
@@ -32,7 +31,7 @@ _SUMMARY_STATUSES: tuple[SummaryStatus, ...] = (
     "failed",
     "no_quotes",
 )
-_CHECKS: tuple[Check, ...] = ("words", "attribution", "numbers")
+_CHECKS: tuple[Check, ...] = ("words", "attribution", "numbers", "source_talk")
 # Statuses of the naming step whose narratives get a summary.
 _SUMMARISED_STATUSES = ("selected",)
 
@@ -49,7 +48,7 @@ _DIGITS = re.compile(r"\d+")
 class SummaryConfig(Schema):
     """How each selected narrative's summary is written and checked."""
 
-    max_words: PositiveInt = Field(default=200, description="provisional")
+    max_words: PositiveInt = Field(default=100, description="provisional")
     quotes_shown: PositiveInt = Field(
         default=8,
         description="provisional; the writer sees the best quote of up to this "
@@ -60,31 +59,21 @@ class SummaryConfig(Schema):
         description="provisional; a summary that fails a check is asked for again "
         "up to this many times with the reason; the last one is kept",
     )
-
-
-@frozen
-class Figures:
-    """What code counted of a narrative's support, given to the writer.
-
-    `sources` is None when no member's source is known, `first` and `last` when
-    no member's time is.
-    """
-
-    texts: int
-    sources: int | None
-    first: date | None
-    last: date | None
-    clusters: int
-
-
-@frozen
-class Shown:
-    """A quote as the writer sees it, with its source and date when known."""
-
-    message_id: str
-    text: str
-    source: str | None
-    date: date | None
+    source_words: list[Annotated[str, StringConstraints(min_length=1)]] = Field(
+        default=[
+            "texts",
+            "quotes",
+            "sources",
+            "channel",
+            "channels",
+            "outlet",
+            "outlets",
+            "posts",
+            "articles",
+        ],
+        description="a summary holding one of these as a whole word, in any case, "
+        "is asked for again",
+    )
 
 
 @frozen
@@ -124,7 +113,8 @@ class SummaryResult:
     """A narrative's summary, its status and what it cost.
 
     `text` is the last summary written, None when no call wrote one;
-    `checks_failed` are the checks it failed.
+    `checks_failed` are the checks it failed; `first_checks_failed` those its
+    first summary failed.
     """
 
     narrative_id: str
@@ -134,6 +124,7 @@ class SummaryResult:
     calls: int
     input_tokens: int
     output_tokens: int
+    first_checks_failed: tuple[Check, ...] = ()
 
 
 def is_summarised(status: str) -> bool:
@@ -141,79 +132,29 @@ def is_summarised(status: str) -> bool:
     return status in _SUMMARISED_STATUSES
 
 
-def figures_of(
-    supporters: Sequence[Supporter], info: Mapping[str, MessageInfo]
-) -> Figures:
-    """Return a narrative's figures from every member of its supporting families."""
-    members = sorted({m for s in supporters for m in s.members})
-    known = [info[m] for m in members if m in info]
-    sources = {i.source for i in known if i.source is not None}
-    days = [i.time.date() for i in known if i.time is not None]
-    return Figures(
-        texts=len(members),
-        sources=len(sources) if sources else None,
-        first=min(days) if days else None,
-        last=max(days) if days else None,
-        clusters=len({i.cluster_id for i in known if i.cluster_id is not None}),
-    )
-
-
-def shown(
-    quotes: Sequence[Quote],
-    info: Mapping[str, MessageInfo],
-    *,
-    settings: SummaryConfig,
-) -> list[Shown]:
-    """Return the best `quotes_shown` quotes, each with its source and date."""
-    found = []
-    for q in sorted(quotes, key=lambda q: q.rank)[: settings.quotes_shown]:
-        known = info.get(q.message_id)
-        found.append(
-            Shown(
-                message_id=q.message_id,
-                text=q.text,
-                source=None if known is None else known.source,
-                date=None if known is None or known.time is None else known.time.date(),
-            )
-        )
-    return found
-
-
-def figure_lines(figures: Figures) -> list[str]:
-    """Return the figures as the lines the writer sees; unknown ones are left out."""
-    lines = [f"Texts that state the narrative: {figures.texts}"]
-    if figures.sources is not None:
-        lines.append(f"Distinct sources of those texts: {figures.sources}")
-    if figures.first is not None and figures.last is not None:
-        lines.append(f"First date: {figures.first.isoformat()}")
-        lines.append(f"Last date: {figures.last.isoformat()}")
-    lines.append(f"Clusters the texts fall in: {figures.clusters}")
-    return lines
+def shown(quotes: Sequence[Quote], *, settings: SummaryConfig) -> list[Quote]:
+    """Return the best `quotes_shown` quotes, by rank."""
+    return sorted(quotes, key=lambda q: q.rank)[: settings.quotes_shown]
 
 
 def request(
     prompt: Prompt,
     sentence: str,
-    figures: Figures,
-    quotes: Sequence[Shown],
+    quotes: Sequence[Quote],
     *,
     settings: SummaryConfig,
 ) -> WriteRequest:
-    """Return the request for a summary of at most `max_words` words."""
-    tagged = []
-    for n, q in enumerate(quotes, start=1):
-        meta = []
-        if q.source is not None:
-            meta.append(f"Source: {q.source}")
-        if q.date is not None:
-            meta.append(f"Date: {q.date.isoformat()}")
-        body = "\n".join([*meta, q.text])
-        tagged.append(f'<quote n="{n}">\n{body}\n</quote>')
-    lines = "\n".join(figure_lines(figures))
+    """Return the request for a summary of at most `max_words` words.
+
+    The writer sees the narrative and the quotes alone: no source, date or count.
+    """
+    tagged = "\n".join(
+        f'<quote n="{n}">\n{q.text}\n</quote>' for n, q in enumerate(quotes, start=1)
+    )
     user = (
-        f"<narrative>{sentence}</narrative>\n\n<figures>\n{lines}\n</figures>\n\n"
-        + "\n".join(tagged)
-        + f"\n\nWrite the summary in English in at most {settings.max_words} words."
+        f"<narrative>{sentence}</narrative>\n\n{tagged}\n\n"
+        f"Write the summary in English: two to four sentences, at most "
+        f"{settings.max_words} words."
     )
     return WriteRequest(system=prompt.text, user=user, schema=_SUMMARY_SCHEMA)
 
@@ -255,7 +196,7 @@ def problems(
     phrases: Sequence[Phrase],
     settings: SummaryConfig,
 ) -> list[Problem]:
-    """Return the checks `text` fails: length, attribution, numbers not given."""
+    """Return the checks `text` fails: length, attribution, numbers, source talk."""
     found = []
     words = naming_steps.count_words(text)
     if words > settings.max_words:
@@ -277,11 +218,29 @@ def problems(
         found.append(
             Problem(
                 "numbers",
-                f"it has numbers that are in neither the figures nor the quotes: "
+                "it has numbers that are in neither the narrative nor the quotes: "
                 f"{listed}",
             )
         )
+    talk = source_talk(text, settings.source_words)
+    if talk:
+        found.append(
+            Problem(
+                "source_talk",
+                f"it talks about who says the claim ({', '.join(talk)}); state "
+                "only what is claimed",
+            )
+        )
     return found
+
+
+def source_talk(text: str, words: Sequence[str]) -> list[str]:
+    """Return the words of `words` that `text` holds as whole words, in any case."""
+    return [
+        w
+        for w in words
+        if re.search(rf"(?<!\w){re.escape(w)}(?!\w)", text, re.IGNORECASE)
+    ]
 
 
 def retry_request(
@@ -302,14 +261,19 @@ def retry_request(
 class StepFigures:
     """What the summary step wrote and cost.
 
-    `checks_failed` counts the summaries kept that fail each check; `retried`
-    counts the narratives that needed more than one call.
+    `checks_failed` counts the summaries kept that fail each check,
+    `first_checks_failed` the first summaries that did; `retried` counts the
+    narratives that needed more than one call; `median_words` and `max_words`
+    are over the summaries kept, None without any.
     """
 
     narratives: int
     statuses: Mapping[str, int]
     checks_failed: Mapping[str, int]
+    first_checks_failed: Mapping[str, int]
     retried: int
+    median_words: float | None
+    max_words: int | None
     writer_calls: int
     input_tokens: int
     output_tokens: int
@@ -320,11 +284,16 @@ def summarise(results: Sequence[SummaryResult], *, elapsed_s: float) -> StepFigu
     """Return the figures of the summary step over its narratives."""
     statuses = Counter(r.status for r in results)
     failed = Counter(c for r in results for c in r.checks_failed)
+    first = Counter(c for r in results for c in r.first_checks_failed)
+    words = sorted(naming_steps.count_words(r.text) for r in results if r.text)
     return StepFigures(
         narratives=len(results),
         statuses={s: statuses[s] for s in _SUMMARY_STATUSES},
         checks_failed={c: failed[c] for c in _CHECKS},
+        first_checks_failed={c: first[c] for c in _CHECKS},
         retried=sum(r.calls > 1 for r in results),
+        median_words=statistics.median(words) if words else None,
+        max_words=words[-1] if words else None,
         writer_calls=sum(r.calls for r in results),
         input_tokens=sum(r.input_tokens for r in results),
         output_tokens=sum(r.output_tokens for r in results),

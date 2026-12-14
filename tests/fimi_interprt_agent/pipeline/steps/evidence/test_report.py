@@ -56,7 +56,7 @@ def test_evidence_rows_hold_the_quote_its_offsets_source_and_time(tmp_path):
         Quote("n", "a", 0, 4, "text", 0.9, 1),
         Quote("n", "b", 2, 6, "more", 0.8, 2),
     )
-    evidence = Evidence("n", "thin", quotes, 1, 2, 2, 4, None, 4, 0, 0, 0)
+    evidence = Evidence("n", "thin", quotes, 1, 2, 2, 4, None, 4, 4, 0, 0, 0)
 
     report.write_evidence(
         [evidence], {"a": MessageInfo("c", "s", time)}, tmp_path / "e.parquet"

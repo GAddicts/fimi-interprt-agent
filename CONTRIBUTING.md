@@ -45,9 +45,9 @@ flowchart TD
         ploop["pipeline/steps/placement/loop.py<br/>reads every family with System 1, places clusters, asks System 2 only if set"]:::side
         preport["pipeline/steps/placement/report.py<br/>writes placements, member topics and summary"]:::side
         esteps["pipeline/steps/evidence/steps.py<br/>sentences, texts and quotes picked, status"]:::pure
-        eloop["pipeline/steps/evidence/loop.py<br/>asks System 1 about each sentence"]:::side
+        eloop["pipeline/steps/evidence/loop.py<br/>System 1 picks a sentence per group of a text, then reads it alone"]:::side
         ereport["pipeline/steps/evidence/report.py<br/>reads narratives and support, writes evidence"]:::side
-        msteps["pipeline/steps/summary/steps.py<br/>figures, request, checks of a summary"]:::pure
+        msteps["pipeline/steps/summary/steps.py<br/>request, checks of a summary"]:::pure
         mloop["pipeline/steps/summary/loop.py<br/>asks the writer, again while a check fails"]:::side
         mreport["pipeline/steps/summary/report.py<br/>reads the prompt, writes narratives, trace, figures"]:::side
         cli --> config
@@ -137,12 +137,14 @@ cluster below the cutoff, with its on-topic messages (else that cluster is `unsu
 the placements and one row per member. The `cascade`
 decider kind asks a first decider and passes the question to a second below its cutoff; `Decision.decided_by` records
 the kind that answered. `evidence` splits the same way: `steps.py` splits a passage into
-sentences with their offsets, picks a narrative's supporting texts (one per duplicate family, the surest first,
+sentences with their offsets, builds the question which sentence states a claim, picks a narrative's supporting texts (one per duplicate family, the surest first,
 distinct sources first) and its quotes (the best sentence of each text from a cutoff, distinct sources first) and
-gives it its status; `loop.py` asks System 1 about each sentence, one call for every narrative that may quote it; and
+gives it its status; `loop.py` has System 1 pick the likeliest sentence of each text (`method=pick`) or take every
+sentence (`method=every`), then asks about each candidate read alone, one call for every narrative that may quote it;
+and
 `report.py` reads a naming run's narratives and assignments and writes the quotes. `summary` sits above `naming`,
-whose word count, phrase list and prompt versions it reuses: `steps.py` counts the figures, builds the writer's
-request and checks a summary's length, attribution and numbers; `loop.py` asks again with the reasons; `report.py`
+whose word count, phrase list and prompt versions it reuses: `steps.py` builds the writer's request from the
+narrative and its quotes alone and checks a summary's length, attribution, numbers and words that talk about sources; `loop.py` asks again with the reasons; `report.py`
 adds the evidence and summary columns to the narratives. `cli/interpret.py` wires placement and naming as their own
 commands do, then both. `Decider.decide_all` asks several questions about one text; the `systemone` kind sends them
 in one call, which the decision model answers about seven times faster than one call per question.

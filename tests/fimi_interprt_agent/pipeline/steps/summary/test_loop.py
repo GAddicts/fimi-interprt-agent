@@ -9,11 +9,7 @@ from fimi_interprt_agent.pipeline.models.writers.base import (
     WriteRequest,
     Written,
 )
-from fimi_interprt_agent.pipeline.steps.evidence.steps import (
-    Narrative,
-    Quote,
-    Supporter,
-)
+from fimi_interprt_agent.pipeline.steps.evidence.steps import Narrative, Quote
 from fimi_interprt_agent.pipeline.steps.naming.steps import Prompt, parse_phrases
 from fimi_interprt_agent.pipeline.steps.summary import loop
 from fimi_interprt_agent.pipeline.steps.summary.steps import SummaryConfig
@@ -38,16 +34,13 @@ class ListWriter(Writer[WriterConfig]):
 
 
 NARRATIVE = Narrative("n", "Bread rose.", "selected")
-SUPPORTERS = [Supporter("n", "a", ("a",), 0.9, 0, 1)]
 QUOTES = [Quote("n", "a", 0, 1, "Bread rose by 5.", 0.9, 1)]
 
 
 def _run(writer, quotes=QUOTES, retries=2):
     return loop.summarise_one(
         NARRATIVE,
-        SUPPORTERS,
         quotes,
-        {},
         writer=writer,
         prompt=Prompt("summarise", "sys", "v1"),
         phrases=parse_phrases("propaganda\n"),
@@ -71,12 +64,13 @@ def test_a_failed_check_asks_again_with_its_reason_and_the_last_text_is_kept():
 
     result, trace = _run(writer, retries=1)
 
-    assert "nor the quotes: 7" in writer.requests[1].user
-    assert (result.status, result.text, result.checks_failed) == (
-        "check_failed",
-        "It is propaganda.",
-        ("attribution",),
-    )
+    assert "neither the narrative nor the quotes: 7" in writer.requests[1].user
+    assert (
+        result.status,
+        result.text,
+        result.checks_failed,
+        result.first_checks_failed,
+    ) == ("check_failed", "It is propaganda.", ("attribution",), ("numbers",))
     assert [t.retry for t in trace] == [(), ("numbers",)]
 
 

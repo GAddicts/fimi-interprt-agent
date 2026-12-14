@@ -1,73 +1,41 @@
-"""Summary rules: the figures code counts, the request, and the three checks."""
+"""Summary rules: the request shows only claim and quotes, and the four checks."""
 
-from datetime import UTC, date, datetime
-
-from fimi_interprt_agent.pipeline.steps.evidence.steps import Quote, Supporter
+from fimi_interprt_agent.pipeline.steps.evidence.steps import Quote
 from fimi_interprt_agent.pipeline.steps.naming.steps import Prompt, parse_phrases
 from fimi_interprt_agent.pipeline.steps.summary import steps
-from fimi_interprt_agent.pipeline.steps.summary.steps import Figures, SummaryConfig
-from fimi_interprt_agent.pipeline.steps.support.steps import MessageInfo
+from fimi_interprt_agent.pipeline.steps.summary.steps import (
+    SummaryConfig,
+    SummaryResult,
+)
 
 PHRASES = parse_phrases("propaganda\nre:\\baccording\\s+to\\b\n")
 
 
-def _at(day):
-    return datetime(2026, 10, day, tzinfo=UTC)
-
-
-def test_figures_count_every_member_its_sources_days_and_clusters():
-    supporters = [
-        Supporter("n", "a", ("a", "a2"), 0.9, 0, 1),
-        Supporter("n", "b", ("b",), 0.8, 0, 1),
-    ]
-    info = {
-        "a": MessageInfo("c1", "s1", _at(3)),
-        "a2": MessageInfo("c1", "s2", _at(1)),
-        "b": MessageInfo("c2", "s1", None),
-    }
-
-    figures = steps.figures_of(supporters, info)
-
-    assert figures == Figures(3, 2, date(2026, 10, 1), date(2026, 10, 3), 2)
-
-
-def test_figures_without_sources_or_times_leave_them_unknown():
-    figures = steps.figures_of([Supporter("n", "a", ("a",), 0.9, 0, 1)], {})
-
-    assert (figures.sources, figures.first, figures.last) == (None, None, None)
-
-
-def test_request_shows_the_narrative_figures_and_quotes_with_source_and_date():
+def test_request_shows_the_narrative_and_quotes_without_sources_dates_or_counts():
     quotes = [Quote("n", "a", 0, 4, "Texte original.", 0.9, 1)]
-    shown = steps.shown(
-        quotes, {"a": MessageInfo("c", "chan", _at(2))}, settings=SummaryConfig()
-    )
-    figures = Figures(3, None, None, None, 1)
 
     request = steps.request(
         Prompt("summarise", "sys", "v"),
         "Bread rose.",
-        figures,
-        shown,
+        quotes,
         settings=SummaryConfig(max_words=50),
     )
 
     assert "<narrative>Bread rose.</narrative>" in request.user
-    assert "Texts that state the narrative: 3" in request.user
-    assert "Distinct sources" not in request.user
-    assert "Source: chan\nDate: 2026-10-02\nTexte original." in request.user
-    assert "at most 50 words" in request.user
+    assert '<quote n="1">\nTexte original.\n</quote>' in request.user
+    assert ("Source" in request.user, "Date" in request.user) == (False, False)
+    assert "two to four sentences, at most 50 words" in request.user
 
 
 def test_shown_quotes_stop_at_quotes_shown_best_first():
     quotes = [Quote("n", m, 0, 1, "x", 0.9, r) for r, m in ((2, "b"), (1, "a"))]
 
-    shown = steps.shown(quotes, {}, settings=SummaryConfig(quotes_shown=1))
+    shown = steps.shown(quotes, settings=SummaryConfig(quotes_shown=1))
 
     assert [q.message_id for q in shown] == ["a"]
 
 
-def _checks(text, *, allowed=frozenset(), max_words=200):
+def _checks(text, *, allowed=frozenset(), max_words=100):
     found = steps.problems(
         text,
         allowed=allowed,
@@ -88,23 +56,35 @@ def test_a_summary_with_an_attribution_phrase_fails_that_check():
     assert _checks("Prices rose, according to them.") == ["attribution"]
 
 
-def test_numbers_must_appear_in_the_figures_or_quotes():
-    allowed = steps.allowed_numbers(["First date: 2026-10-03", "it cost 1,200"])
+def test_numbers_must_appear_in_the_narrative_or_quotes():
+    allowed = steps.allowed_numbers(["Rates rose on 2026-10-03", "it cost 1,200"])
 
     assert (
         _checks("On 3 October 2026 it cost 1200.", allowed=allowed),
-        _checks("Some 40 texts.", allowed=allowed),
+        _checks("Some 40 people.", allowed=allowed),
     ) == ([], ["numbers"])
 
 
-def test_a_retry_repeats_the_request_with_the_summary_and_its_reasons():
-    first = steps.request(
-        Prompt("s", "sys", "v"),
-        "N.",
-        Figures(1, None, None, None, 1),
-        [],
-        settings=SummaryConfig(),
+def test_source_words_fail_the_source_talk_check_as_whole_words_in_any_case():
+    assert (
+        _checks("Several Channels say prices rose."),
+        _checks("The channeling of funds rose."),
+    ) == (["source_talk"], [])
+
+
+def test_the_source_word_list_is_a_setting():
+    found = steps.problems(
+        "The posts say so.",
+        allowed=frozenset(),
+        phrases=(),
+        settings=SummaryConfig(source_words=["bloggers"]),
     )
+
+    assert found == []
+
+
+def test_a_retry_repeats_the_request_with_the_summary_and_its_reasons():
+    first = steps.request(Prompt("s", "sys", "v"), "N.", [], settings=SummaryConfig())
     found = steps.problems(
         "x " * 5, allowed=frozenset(), phrases=(), settings=SummaryConfig(max_words=2)
     )
@@ -114,3 +94,20 @@ def test_a_retry_repeats_the_request_with_the_summary_and_its_reasons():
     assert again.user.startswith(first.user)
     assert "the text" in again.user
     assert "5 words, more than 2" in again.user
+
+
+def test_step_figures_count_first_and_kept_failures_and_word_lengths():
+    results = [
+        SummaryResult("a", "one two three", "ok", (), 2, 0, 0, ("source_talk",)),
+        SummaryResult("b", "one", "check_failed", ("words",), 1, 0, 0, ("words",)),
+    ]
+
+    figures = steps.summarise(results, elapsed_s=1.0)
+
+    assert (
+        figures.first_checks_failed["source_talk"],
+        figures.checks_failed["words"],
+        figures.median_words,
+        figures.max_words,
+        figures.retried,
+    ) == (1, 1, 2, 3, 1)

@@ -34,7 +34,7 @@ noise:
 """
 REPLY = (
     '[{narratives:["Bread prices rose sharply in the town this month."],'
-    'summary:"The texts state that bread prices rose in 2026."}]'
+    'summary:"Bread prices rose in 2026."}]'
 )
 
 

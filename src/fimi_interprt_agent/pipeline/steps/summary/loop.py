@@ -1,7 +1,7 @@
 """Write each narrative's summary, asking again with the reason while a check fails."""
 
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from typing import Any
 
 from fimi_interprt_agent.pipeline.models.decisions.asking import Status
@@ -13,7 +13,6 @@ from fimi_interprt_agent.pipeline.models.writers.base import (
 from fimi_interprt_agent.pipeline.steps.evidence.steps import (
     Narrative,
     Quote,
-    Supporter,
 )
 from fimi_interprt_agent.pipeline.steps.naming.steps import Phrase, Prompt
 from fimi_interprt_agent.pipeline.steps.summary import steps
@@ -25,14 +24,11 @@ from fimi_interprt_agent.pipeline.steps.summary.steps import (
     SummaryStatus,
     TraceRecord,
 )
-from fimi_interprt_agent.pipeline.steps.support.steps import MessageInfo
 
 
 def summarise_one(
     narrative: Narrative,
-    supporters: Sequence[Supporter],
     quotes: Sequence[Quote],
-    info: Mapping[str, MessageInfo],
     *,
     writer: Writer[Any],
     prompt: Prompt,
@@ -47,12 +43,9 @@ def summarise_one(
     """
     if not quotes:
         return SummaryResult(narrative.id, None, "no_quotes", (), 0, 0, 0), []
-    figures = steps.figures_of(supporters, info)
-    shown = steps.shown(quotes, info, settings=settings)
-    first = steps.request(prompt, narrative.sentence, figures, shown, settings=settings)
-    allowed = steps.allowed_numbers(
-        [narrative.sentence, *steps.figure_lines(figures), *(q.text for q in shown)]
-    )
+    shown = steps.shown(quotes, settings=settings)
+    first = steps.request(prompt, narrative.sentence, shown, settings=settings)
+    allowed = steps.allowed_numbers([narrative.sentence, *(q.text for q in shown)])
     ids = tuple(q.message_id for q in shown)
     trace: list[TraceRecord] = []
     text: str | None = None
@@ -126,6 +119,9 @@ def summarise_one(
         calls=len(trace),
         input_tokens=sum(t.input_tokens for t in trace),
         output_tokens=sum(t.output_tokens for t in trace),
+        first_checks_failed=next(
+            (t.checks_failed for t in trace if t.status == "answered"), ()
+        ),
     )
     return result, trace
 

@@ -64,11 +64,14 @@ evidence:
   min_quotes: 2  # provisional; fewer reported quotes: thin, unless one family states the narrative (single_text)
   max_quote_chars: 400  # provisional; a longer sentence is never asked about or quoted
   sentence_cutoff: 0.5  # provisional; a sentence is quotable from this probability of `states`, read alone
+  method: "pick"  # pick|every; pick: System 1 first picks one sentence per text, per sentences_per_question group, and only the picks are asked about alone; every: each sentence is asked about alone
+  sentences_per_question: 40  # provisional; pick only: a passage with more sentences is picked from in consecutive groups this large
 
 summary:
-  max_words: 200  # provisional
+  max_words: 100  # provisional
   quotes_shown: 8  # provisional; the writer sees the best quote of up to this many texts, so evidence keeps this many ranked sentences per narrative
   retries: 2  # provisional; a summary that fails a check is asked for again up to this many times with the reason; the last one is kept
+  source_words: ["texts", "quotes", "sources", "channel", "channels", "outlet", "outlets", "posts", "articles"]  # a summary holding one of these as a whole word, in any case, is asked for again
 
 concurrency: 32  # System 1 calls at once
 limit_clusters: null  # place and name only the first N clusters by id; null: all

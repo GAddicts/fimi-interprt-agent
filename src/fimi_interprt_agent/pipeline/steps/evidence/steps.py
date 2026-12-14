@@ -11,14 +11,17 @@ from pydantic import Field, PositiveInt, model_validator
 
 from nuikit.config import Schema
 
+from fimi_interprt_agent.pipeline.models.decisions.base import Decision, Question
 from fimi_interprt_agent.pipeline.steps.support.steps import MessageInfo
 
 type EvidenceStatus = Literal["ok", "single_text", "thin"]
+type Method = Literal["pick", "every"]
 
 _EVIDENCE_STATUSES: tuple[EvidenceStatus, ...] = ("ok", "single_text", "thin")
 # Statuses of the naming step whose narratives get evidence.
 _QUOTED_STATUSES = ("selected", "review")
 
+_NONE = "none"
 # Sentence-final marks of many scripts: Latin and Cyrillic stops, the ellipsis, the
 # double marks, Armenian, Arabic, Urdu, Devanagari, Ethiopic and full-width CJK.
 _FINAL = (
@@ -63,6 +66,17 @@ class EvidenceConfig(Schema):
         le=1,
         description="provisional; a sentence is quotable from this probability "
         "of `states`, read alone",
+    )
+    method: Method = Field(
+        default="pick",
+        description="pick|every; pick: System 1 first picks one sentence per text, "
+        "per sentences_per_question group, and only the picks are asked about "
+        "alone; every: each sentence is asked about alone",
+    )
+    sentences_per_question: PositiveInt = Field(
+        default=40,
+        description="provisional; pick only: a passage with more sentences is "
+        "picked from in consecutive groups this large",
     )
 
     @model_validator(mode="after")
@@ -140,7 +154,10 @@ class Evidence:
 
     `quotes` holds every sentence kept, ranked; the first `reported` are its
     quotes. `sources` counts the distinct sources of a `single_text` narrative's
-    members, None otherwise or when no source is known.
+    members, None otherwise or when no source is known. `sentences` counts the
+    sentences asked about alone; `calls` the calls whose first question was this
+    narrative's, so that summing them counts each call once; `decisions` every
+    question, picks included.
     """
 
     narrative_id: str
@@ -151,6 +168,7 @@ class Evidence:
     texts_read: int
     sentences: int
     sources: int | None
+    calls: int
     decisions: int
     decisions_unanswered: int
     input_tokens: int
@@ -160,6 +178,38 @@ class Evidence:
 def is_quoted(narrative: Narrative) -> bool:
     """Tell whether a narrative's status is one that gets evidence."""
     return narrative.status in _QUOTED_STATUSES
+
+
+def groups(sentences: Sequence[Sentence], *, size: int) -> list[list[Sentence]]:
+    """Return `sentences` in consecutive groups of at most `size`."""
+    return [list(sentences[i : i + size]) for i in range(0, len(sentences), size)]
+
+
+def pick_question(sentences: Sequence[str]) -> Question:
+    """Return the question which of `sentences` states the claim of the state.
+
+    Answer `s1` is the first sentence, `s2` the second and so on; `none` says no
+    sentence does.
+    """
+    answers = {f"s{n}": s for n, s in enumerate(sentences, start=1)}
+    answers[_NONE] = "none of these sentences states the claim"
+    return Question(
+        name="sentence",
+        instructions="Which of these sentences, read alone, states the claim of the "
+        "text?",
+        answers=answers,
+    )
+
+
+def picked(decision: Decision, group: Sequence[Sentence]) -> Sentence:
+    """Return the sentence of `group` with the largest probability, the first on ties.
+
+    The answer `none` is left out, so a pick is always verified on its own.
+    """
+    best = max(
+        range(len(group)), key=lambda i: (decision.probabilities[f"s{i + 1}"], -i)
+    )
+    return group[best]
 
 
 def split_sentences(
@@ -330,6 +380,7 @@ class EvidenceSummary:
     median_quotes: float | None
     texts_read: int
     sentences: int
+    calls: int
     decisions: int
     decisions_unanswered: int
     input_tokens: int
@@ -351,6 +402,7 @@ def summarise(evidence: Sequence[Evidence], *, elapsed_s: float) -> EvidenceSumm
         ),
         texts_read=sum(e.texts_read for e in evidence),
         sentences=sum(e.sentences for e in evidence),
+        calls=sum(e.calls for e in evidence),
         decisions=decisions,
         decisions_unanswered=sum(e.decisions_unanswered for e in evidence),
         input_tokens=sum(e.input_tokens for e in evidence),

@@ -3,6 +3,7 @@
 import pytest
 from pydantic import ValidationError
 
+from fimi_interprt_agent.pipeline.models.decisions.base import Decision
 from fimi_interprt_agent.pipeline.steps.evidence import steps
 from fimi_interprt_agent.pipeline.steps.evidence.steps import (
     EvidenceConfig,
@@ -160,3 +161,28 @@ def test_sources_of_counts_distinct_sources_of_all_members():
         steps.sources_of([supporter], _info(a="s", b="s", c="t")),
         steps.sources_of([supporter], {}),
     ) == (2, None)
+
+
+def test_groups_are_consecutive_and_at_most_size_long():
+    sentences = [Sentence(i, i + 1) for i in range(5)]
+
+    found = steps.groups(sentences, size=2)
+
+    assert [len(g) for g in found] == [2, 2, 1]
+
+
+def test_pick_question_has_one_answer_per_sentence_and_none():
+    question = steps.pick_question(["First.", "Second."])
+
+    assert dict(question.answers) == {
+        "s1": "First.",
+        "s2": "Second.",
+        "none": "none of these sentences states the claim",
+    }
+
+
+def test_the_pick_is_the_likeliest_sentence_even_when_none_leads():
+    group = [Sentence(0, 1), Sentence(2, 3)]
+    decision = Decision("none", {"s1": 0.1, "s2": 0.3, "none": 0.6}, 0.5, 0, 0)
+
+    assert steps.picked(decision, group) == Sentence(2, 3)

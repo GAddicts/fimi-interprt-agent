@@ -381,9 +381,7 @@ def _interpret(
             continue
         result, records = summary_loop.summarise_one(
             n,
-            supporters.get(n.id, ()),
             by_id[n.id].quotes,
-            info,
             writer=writer,
             prompt=prompt,
             phrases=naming_prompts.attribution,
@@ -433,12 +431,9 @@ def _check_models(
     are the summary's and the length of a passage.
     """
     summary, passage_chars = settings
-    figures = summary_steps.Figures(1, None, None, None, 1)
     try:
         writer.write(
-            summary_steps.request(
-                prompt, "a first check", figures, [], settings=summary
-            )
+            summary_steps.request(prompt, "a first check", [], settings=summary)
         )
     except WriteFailed as err:
         raise ConfigError(
@@ -472,16 +467,20 @@ def _echo(stages: Mapping[str, Mapping[str, Any]], run_dir: Path) -> None:
     evidence, summary = stages["evidence"], stages["summary"]
     statuses = ", ".join(f"{n} {s}" for s, n in evidence["statuses"].items())
     rate = evidence["decisions_per_s"]
+    per_s = "undefined" if rate is None else f"{rate:.1f}"
     click.echo(
         f"evidence for {evidence['narratives']} narratives: {statuses}; "
-        f"median quotes {evidence['median_quotes']}; {evidence['decisions']} System 1 "
-        f"decisions ({'undefined' if rate is None else f'{rate:.1f}'} per second)"
+        f"median quotes {evidence['median_quotes']}; {evidence['calls']} System 1 "
+        f"calls, {evidence['decisions']} decisions ({per_s} per second)"
     )
     written = ", ".join(f"{n} {s}" for s, n in summary["statuses"].items())
     failed = ", ".join(f"{n} {c}" for c, n in summary["checks_failed"].items())
+    first = ", ".join(f"{n} {c}" for c, n in summary["first_checks_failed"].items())
     click.echo(
-        f"summaries for {summary['narratives']} narratives: {written}; kept failing: "
-        f"{failed}; {summary['retried']} asked again; {summary['writer_calls']} "
+        f"summaries for {summary['narratives']} narratives: {written}; "
+        f"words median {summary['median_words']}, max {summary['max_words']}; "
+        f"failing at first: {first}; kept failing: {failed}; "
+        f"{summary['retried']} asked again; {summary['writer_calls']} "
         f"writer calls, {summary['input_tokens']} input and "
         f"{summary['output_tokens']} output tokens"
     )
