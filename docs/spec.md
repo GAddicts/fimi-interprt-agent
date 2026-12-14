@@ -670,6 +670,23 @@ Made while building the pipeline end to end. No person labelled anything; agreem
 | System 1's positive verdicts on posts, re-read by Haiku | Confirmed 61% in a random sample (1,950 pairs) and 77% among nearest posts (8,026); almost none for rare, sharp claims (0 of 20, 0 of 4, 4 of 28). Of 2,000 rejected pairs Haiku found 0.65% stating. Sonnet 5.5 as referee sided with Haiku in 72 of 97 disagreements |
 | Confirmation on a small Telegram run | Haiku confirmed 215 of 260 supporting pairs (83%: framings 86%, statements 70%); one narrative of 14 moved to review |
 
+### Full run on the France articles (14 Dec)
+
+One `interpret` run over the 197 kept clusters of the France articles (6,417 duplicate families of on-topic
+articles), twelve topics, with one proposal round, one event per cluster, 3 neighbour clusters and a minimum
+gain of 4. No person labelled anything.
+
+| What | Result |
+|---|---|
+| Naming | 758 candidates; 174 selected (45 framings, 69 statements, 60 events), 72 for review, 511 redundant; 83% of the duplicate families read are covered (framings alone 49%, statements 45%, events 64%); median cluster 84% |
+| Cost of naming | 523,988 System 1 decisions in 4 h 49 min: 31 a second, a decision on an article being about 850 input tokens. 73% of them are stage B; the largest topic (79 clusters) took 3 h 22 min. The writer made 253 calls with 2.7 million input tokens |
+| Quotes and summaries | 217 of 246 narratives have 2 or more quotes from different sources, 15 rest on one text, 14 are thin; 167 of 174 summaries passed their checks |
+| Confirmation by Haiku of the selected framings and statements | 5,990 of 7,414 pairs confirmed (81%: framings 79%, statements 83%); by language from 75% (Italian) to 86% (English); the median narrative 88%; 6 of 114 narratives fell below half and moved to review |
+| What stage B found | 39 supporting families per 1,000 pairs asked, against 164 in stage A. Counted on stage A's support alone, the first cover reaches 67% of the families; the final selection, with the whole topic read, reaches 83%. Of the 254 narratives the first cover picked, 108 became redundant once the whole topic was read (55 of 103 events, 32 of 69 framings, 21 of 82 statements) |
+| Cutting stage B, replayed on the stored verdicts | An embedding shortlist around a narrative's known support is not usable: the nearest 20% of the topic's texts hold 51% of what stage B found, the nearest 50% hold 85%. Reading a random 10% first and going on only after 2 hits asks 46% of the pairs and keeps 96% of the finds |
+| The same narrative in several topics | Narratives are compared inside a topic, so a general event is selected once per topic. Asked whether one selected sentence states another, System 1 said yes for 263 of 30,102 ordered pairs and chained 31 mostly unrelated narratives into one group: it cannot judge a sentence against a sentence |
+| Saving and resuming topics (F36), a real run of 3 topics | Run again with the first run's folder: 3 topics copied, naming took 0 s, the tables were equal. With one topic's folder removed: that topic was named again and the other two copied |
+
 ### Experiments the harness must support
 
 | Question | Comparison | When |
