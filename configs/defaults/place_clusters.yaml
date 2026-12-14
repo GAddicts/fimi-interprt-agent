@@ -27,7 +27,8 @@ sampling:
 
 placement:
   messages_per_cluster: 12  # from its reading set, else its first members; System 1 reads each alone, System 2 all at once
-  cutoff: 0.5  # System 1's mean confidence (0: uniform, 1: certain) from which its topic stands; below it, or on other, System 2 is asked
+  cutoff: 0.5  # System 1's topic stands from this lead (top topic's mean probability minus the runner-up's, over the topics' summed means), its subtopic from this confidence (0: uniform, 1: certain); below, System 2 is asked
+  min_on_topic_share: 0.1  # provisional; a cluster with a smaller share of messages whose own top answer is a topic is a drop candidate: System 2 is asked whatever the lead, with other offered, and dropping it takes System 2 answering other; no other cluster is dropped
 
 concurrency: 8  # System 1 calls at once
 limit_clusters: null  # place only the first N clusters by id; null: all

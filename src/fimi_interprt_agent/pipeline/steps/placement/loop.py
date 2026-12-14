@@ -37,7 +37,9 @@ def place_cluster(
 
     `texts` are the messages System 1 reads, at most `messages_per_cluster` of them
     are read; `concurrency` bounds System 1's calls at once. A cluster without
-    texts is `unsure`.
+    texts, or whose texts System 1 answered none of, is `unsure` without System 2.
+    A cluster whose System 2 call refuses or fails keeps System 1's topic and is
+    `unsure`.
     """
     run = _Run(
         cluster_id=cluster_id,
@@ -70,7 +72,9 @@ class _Run:
     share: float | None = None
     answered_by: System | None = None
     system_one_topic: str | None = None
-    system_one_confidence: float | None = None
+    lead: float | None = None
+    on_topic_share: float | None = None
+    drop_candidate: bool = False
     system_two_topic: str | None = None
     system_one_calls: int = 0
     system_two_calls: int = 0
@@ -80,19 +84,34 @@ class _Run:
     system_two_output_tokens: int = 0
 
     def place(self, taxonomy: Taxonomy) -> Placement:
-        question = steps.topic_question(taxonomy)
-        first = self._ask_one(question)
-        if first is not None:
-            self.system_one_topic = first.answer
-            self.system_one_confidence = first.confidence
-        if steps.stands(first, cutoff=self.settings.cutoff):
-            self.topic = first.answer if first else None
-        else:
-            second = self._ask_two(question)
+        choice = steps.choose_topic(
+            self._decisions_one(steps.topic_question(taxonomy)), taxonomy
+        )
+        if choice is None:
+            return self.result("unsure")
+        self.topic = self.system_one_topic = choice.topic
+        self.lead, self.on_topic_share = choice.lead, choice.on_topic_share
+        self.confidence, self.share = choice.lead, choice.share
+        self.answered_by = "system_one"
+        self.drop_candidate = steps.is_drop_candidate(
+            choice, min_on_topic_share=self.settings.min_on_topic_share
+        )
+        topics = steps.system_two_topics(
+            choice, cutoff=self.settings.cutoff, drop_candidate=self.drop_candidate
+        )
+        if topics is not None:
+            state, question = steps.cluster_request(
+                self.texts,
+                taxonomy,
+                topics=topics,
+                drop_candidate=self.drop_candidate,
+            )
+            second = self._ask_two(state, question)
             if second is None:
                 return self.result("unsure")
             self.system_two_topic = second.answer
             if second.answer == steps.OTHER:
+                self.topic = None
                 return self._drop(taxonomy)
             self.topic = second.answer
         return self._place_subtopic(taxonomy)
@@ -108,7 +127,7 @@ class _Run:
         if steps.stands(first, cutoff=self.settings.cutoff):
             self.subtopic = first.answer if first else None
             return self.result("placed")
-        second = self._ask_two(question)
+        second = self._ask_two(steps.join(self.texts), question)
         if second is None:
             return self.result("unsure")
         self.subtopic = second.answer
@@ -121,8 +140,8 @@ class _Run:
         outcome, self.noise_category = steps.drop(noise)
         return self.result(outcome)
 
-    def _ask_one(self, question: Question) -> Aggregate | None:
-        """Ask System 1 about each text; return the aggregate of its answers."""
+    def _decisions_one(self, question: Question) -> list[Decision]:
+        """Ask System 1 about each text; return the answers it gave."""
         answers = asking.ask_all(
             self.system_one,
             [(text, question) for text in self.texts],
@@ -132,17 +151,19 @@ class _Run:
         decisions = [a.decision for a in answers if a.decision is not None]
         for decision in decisions:
             self._count(decision)
-        result = steps.aggregate(decisions, question)
+        return decisions
+
+    def _ask_one(self, question: Question) -> Aggregate | None:
+        """Ask System 1 about each text; return the aggregate of its answers."""
+        result = steps.aggregate(self._decisions_one(question), question)
         if result is not None:
             self.confidence, self.share = result.confidence, result.share
             self.answered_by = "system_one"
         return result
 
-    def _ask_two(self, question: Question) -> Decision | None:
-        """Ask System 2 about all texts at once; None when it refuses or fails."""
-        (answer,) = asking.ask_all(
-            self.system_two, [(steps.join(self.texts), question)], concurrency=1
-        )
+    def _ask_two(self, state: str, question: Question) -> Decision | None:
+        """Ask System 2 once about `state`; None when it refuses or fails."""
+        (answer,) = asking.ask_all(self.system_two, [(state, question)], concurrency=1)
         self.system_two_calls += 1
         decision = answer.decision
         if decision is None:
@@ -169,7 +190,9 @@ class _Run:
             share=self.share,
             answered_by=self.answered_by,
             system_one_topic=self.system_one_topic,
-            system_one_confidence=self.system_one_confidence,
+            lead=self.lead,
+            on_topic_share=self.on_topic_share,
+            drop_candidate=self.drop_candidate,
             system_two_topic=self.system_two_topic,
             messages=len(self.texts),
             system_one_calls=self.system_one_calls,

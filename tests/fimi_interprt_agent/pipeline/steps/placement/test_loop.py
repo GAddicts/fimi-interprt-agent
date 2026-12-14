@@ -1,4 +1,4 @@
-"""Placing asks System 2 only when System 1 is unsure; a drop needs its `other`."""
+"""System 2 is asked below the lead cutoff or on a drop candidate; only it drops."""
 
 import threading
 from collections import Counter
@@ -44,17 +44,20 @@ TEXTS = ["m1", "m2", "m3"]
 class AnsweringDecider(Decider[DeciderConfig]):
     """Decider that gives, per question name, one answer with probability `top`.
 
-    A question missing from `answers` fails; calls are counted per question name.
+    A question missing from `answers` fails; calls are counted and the last
+    question asked is kept, per question name.
     """
 
     answers: Mapping[str, str] = field(factory=dict)
     top: float = 1.0
     calls: Counter[str] = field(factory=Counter, init=False)
+    asked: dict[str, Question] = field(factory=dict, init=False)
     _lock: threading.Lock = field(factory=threading.Lock, init=False)
 
     def decide(self, state: str, question: Question) -> Decision:
         with self._lock:
             self.calls[question.name] += 1
+            self.asked[question.name] = question
         if question.name not in self.answers:
             raise DecisionFailed("no answer scripted")
         answer = self.answers[question.name]
@@ -76,12 +79,14 @@ def _place(system_one, system_two, *, texts=TEXTS):
         taxonomy=TAXONOMY,
         system_one=system_one,
         system_two=system_two,
-        settings=PlacementConfig(messages_per_cluster=2, cutoff=0.5),
+        settings=PlacementConfig(
+            messages_per_cluster=2, cutoff=0.5, min_on_topic_share=0.1
+        ),
         concurrency=2,
     )
 
 
-def test_confident_topic_is_placed_without_system_two():
+def test_topic_with_lead_above_cutoff_is_placed_without_system_two():
     one, two = _decider("one", topic="esc"), _decider("two")
 
     placement = _place(one, two)
@@ -91,6 +96,11 @@ def test_confident_topic_is_placed_without_system_two():
         "esc",
         "system_one",
     )
+    assert (placement.lead, placement.on_topic_share, placement.drop_candidate) == (
+        1.0,
+        1.0,
+        False,
+    )
     assert (placement.messages, placement.system_one_calls, two.calls.total()) == (
         2,
         2,
@@ -98,7 +108,7 @@ def test_confident_topic_is_placed_without_system_two():
     )
 
 
-def test_unsure_system_one_goes_to_system_two_whose_topic_stands():
+def test_small_lead_goes_to_system_two_without_other_and_its_topic_stands():
     one = _decider("one", top=0.4, topic="esc")
     two = _decider("two", topic="mob", subtopic="law")
 
@@ -109,24 +119,12 @@ def test_unsure_system_one_goes_to_system_two_whose_topic_stands():
         "mob",
         "law",
     )
+    assert list(two.asked["topic"].answers) == ["mob", "esc"]
     assert (placement.system_one_topic, placement.system_two_topic) == ("esc", "mob")
     assert (placement.system_two_calls, placement.answered_by) == (2, "system_two")
 
 
-def test_confident_other_from_system_one_still_needs_system_two_to_drop():
-    one = _decider("one", topic="other", noise="none")
-    two = _decider("two", topic="esc")
-
-    placement = _place(one, two)
-
-    assert (placement.outcome, placement.topic, placement.system_two_calls) == (
-        "placed",
-        "esc",
-        1,
-    )
-
-
-def test_drop_confirmed_by_system_two_names_the_noise_category():
+def test_drop_candidate_confirmed_by_system_two_names_the_noise_category():
     one = _decider("one", topic="other", noise="sports")
     two = _decider("two", topic="other")
 
@@ -137,6 +135,21 @@ def test_drop_confirmed_by_system_two_names_the_noise_category():
         "sports",
         None,
     )
+    assert (placement.drop_candidate, placement.on_topic_share) == (True, 0.0)
+    assert list(two.asked["topic"].answers) == ["mob", "esc", "other"]
+
+
+def test_drop_candidate_rejected_by_system_two_is_placed_in_its_topic():
+    one = _decider("one", topic="other")
+    two = _decider("two", topic="esc")
+
+    placement = _place(one, two)
+
+    assert (placement.outcome, placement.topic, placement.drop_candidate) == (
+        "placed",
+        "esc",
+        True,
+    )
 
 
 def test_drop_with_none_leading_the_noise_question_is_other():
@@ -146,14 +159,14 @@ def test_drop_with_none_leading_the_noise_question_is_other():
     assert _place(one, two).outcome == "other"
 
 
-def test_system_two_failing_leaves_the_cluster_unsure():
+def test_system_two_failing_keeps_system_one_topic_as_unsure():
     one, two = _decider("one", top=0.4, topic="esc"), _decider("two")
 
     placement = _place(one, two)
 
     assert (placement.outcome, placement.topic, placement.system_two_calls) == (
         "unsure",
-        None,
+        "esc",
         1,
     )
 
@@ -166,6 +179,18 @@ def test_cluster_without_texts_is_unsure_and_asks_nobody():
     assert (placement.outcome, one.calls.total(), two.calls.total()) == (
         "unsure",
         0,
+        0,
+    )
+
+
+def test_cluster_system_one_answered_none_of_is_unsure_without_system_two():
+    one, two = _decider("one"), _decider("two", topic="esc")
+
+    placement = _place(one, two)
+
+    assert (placement.outcome, placement.topic, two.calls.total()) == (
+        "unsure",
+        None,
         0,
     )
 

@@ -128,6 +128,7 @@ def main(dict_cfg: DictConfig) -> None:
     click.echo(
         "decided by System 1 alone: "
         + ("undefined" if alone is None else f"{alone:.0%}")
+        + f"; drop candidates: {summary.drop_candidates}"
     )
     click.echo(
         f"{summary.system_one_calls} System 1 and {summary.system_two_calls} System 2 "

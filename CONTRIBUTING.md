@@ -98,8 +98,9 @@ writer and the reader for one cluster, asking the writer again when a sentence i
 and recording each call by message id, never by text; `report.py` reads the prompts and the phrase list in `prompts/`
 and writes the results. A `writers` kind is effectful like a `decisions` kind, with its request building and reply
 parsing in pure module functions. `placement` splits the same way: `steps.py` builds the topic, noise and subtopic
-questions from a taxonomy, aggregates a cluster's answers (mean probability per answer) and holds the outcome rules,
-`loop.py` asks System 1 per message and System 2 once per uncertain cluster, and `report.py` writes. The `cascade`
+questions from a taxonomy and System 2's cluster-level topic question, chooses System 1's topic (largest mean among
+the topics, its lead over the runner-up) and holds the drop-candidate and outcome rules; `loop.py` asks System 1 per
+message and System 2 once per cluster below the cutoff or drop candidate, and `report.py` writes. The `cascade`
 decider kind asks a first decider and passes the question to a second below its cutoff; `Decision.decided_by` records
 the kind that answered.
 

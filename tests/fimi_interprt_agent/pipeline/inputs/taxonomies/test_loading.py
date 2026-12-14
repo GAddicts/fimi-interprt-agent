@@ -1,4 +1,4 @@
-"""A taxonomy file loads only when its ids are unique, unreserved and its keys known."""
+"""A taxonomy loads only with unique unreserved ids, no topic `other`, known keys."""
 
 import pytest
 
@@ -42,8 +42,9 @@ def test_valid_taxonomy_loads_with_its_topics_subtopics_and_noise(tmp_path):
     [
         ("id: escalation", "id: mobilization", "repeat the ids mobilization"),
         ("id: law", "id: tcc", "subtopics of topic mobilization repeat"),
-        ("id: escalation", "id: other", "reserved ids other"),
-        ("id: sports_news", "id: none", "reserved ids none"),
+        ("id: escalation", "id: Other", "reserved ids Other"),
+        ("id: sports_news", "id: NONE", "reserved ids NONE"),
+        ("name: Escalation", "name: OTHER", "escalation is named OTHER"),
         ("domain:", "region:", "region: Extra inputs are not permitted"),
     ],
 )

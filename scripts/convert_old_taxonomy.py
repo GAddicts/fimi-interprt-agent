@@ -4,7 +4,8 @@ The old file holds two mappings: `topics`, a topic's name to its definition with
 positive and negative examples, and `topics_for_cleaning_with_clustering`, a noise
 category's id to a one-line description. The old pipeline and the analysts' reviews
 store a topic by its name, so the name is also the topic's id here. The old file
-has no subtopics.
+has no subtopics. A topic named `Other`, in any letter case, is left out: placement
+answers `other` itself when a message fits no topic.
 
 The output is checked by loading it as a taxonomy, and written through a `.part`
 file. Run it with
@@ -19,12 +20,19 @@ import yaml
 from fimi_interprt_agent.pipeline.inputs.taxonomies import loading
 
 
+def left_out(old: dict[str, dict[str, str]]) -> list[str]:
+    """Return the names of the old file's topics the taxonomy leaves out."""
+    return [name for name in old["topics"] if name.casefold() == "other"]
+
+
 def convert(old: dict[str, dict[str, str]]) -> dict[str, object]:
     """Return the taxonomy file's content for the old file's content."""
+    skipped = left_out(old)
     return {
         "topics": [
             {"id": name, "name": name, "definition": definition.strip()}
             for name, definition in old["topics"].items()
+            if name not in skipped
         ],
         "noise": [
             {"id": category, "definition": description.strip()}
@@ -50,7 +58,8 @@ def main() -> None:
     print(
         f"wrote {args.output}: {len(taxonomy.topics)} topics, "
         f"{sum(len(t.subtopics) for t in taxonomy.topics)} subtopics, "
-        f"{len(taxonomy.noise)} noise categories"
+        f"{len(taxonomy.noise)} noise categories; left out the topics: "
+        f"{', '.join(left_out(old)) or 'none'}"
     )
 
 
