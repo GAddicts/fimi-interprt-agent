@@ -5,6 +5,7 @@ import json
 import zipfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pyarrow.parquet as pq
@@ -67,23 +68,42 @@ def read(path: Path, *, root: Path) -> Manifest:
         ) from err
 
     resolved_root = root.resolve()
-    resolved = {name: _resolve(manifest, name, path, resolved_root) for name in _PARTS}
-    return manifest.model_copy(
-        update={
-            name: getattr(manifest, name).model_copy(update={"path": file})
-            for name, file in resolved.items()
-        }
-    )
+    resolved = {
+        name: _resolve(getattr(manifest, name).path, name, path, resolved_root)
+        for name in _PARTS
+    }
+    update: dict[str, Any] = {
+        name: getattr(manifest, name).model_copy(update={"path": file})
+        for name, file in resolved.items()
+    }
+    chunks = manifest.chunks
+    if chunks is not None:
+        embeddings = chunks.embeddings.model_copy(
+            update={
+                "path": _resolve(
+                    chunks.embeddings.path, "chunks.embeddings", path, resolved_root
+                )
+            }
+        )
+        update["chunks"] = chunks.model_copy(
+            update={
+                "path": _resolve(chunks.path, "chunks", path, resolved_root),
+                "embeddings": embeddings,
+            }
+        )
+    return manifest.model_copy(update=update)
 
 
 def write(manifest: Manifest, path: Path) -> None:
     """Write `manifest` to `path`; paths inside the folder of `path` become relative."""
     data = manifest.model_dump(mode="json")
+    if data["chunks"] is None:
+        del data["chunks"]
     folder = path.parent
-    for name in _PARTS:
-        file = Path(data[name]["path"])
+    for part in _located(data):
+        file = Path(part["path"])
         if file.is_absolute() and file.is_relative_to(folder):
-            data[name]["path"] = file.relative_to(folder).as_posix()
+            part["path"] = file.relative_to(folder).as_posix()
     path.write_text(
         json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
@@ -112,8 +132,8 @@ def job_key(
     The files' locations are left out, so the same run moved gives the same key.
     """
     described = manifest.model_dump(mode="json")
-    for name in _PARTS:
-        del described[name]["path"]
+    for part in _located(described):
+        del part["path"]
     canonical = {
         "manifest": described,
         "fingerprints": {
@@ -177,8 +197,15 @@ def _describe(err: ValidationError) -> str:
     )
 
 
-def _resolve(manifest: Manifest, name: str, manifest_path: Path, root: Path) -> Path:
-    declared = getattr(manifest, name).path
+def _located(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return the parts of a dumped manifest that name a file, chunks included."""
+    parts = [data[name] for name in _PARTS]
+    if data.get("chunks") is not None:
+        parts += [data["chunks"], data["chunks"]["embeddings"]]
+    return parts
+
+
+def _resolve(declared: Path, name: str, manifest_path: Path, root: Path) -> Path:
     file = (manifest_path.parent / declared).resolve()
     if not file.is_relative_to(root):
         raise DataError(

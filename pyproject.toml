@@ -159,11 +159,11 @@ layers = [
 exhaustive = true
 
 [[tool.importlinter.contracts]]
-name = "Layers of pipeline.models: decisions and writers are siblings"
+name = "Layers of pipeline.models: decisions, writers and embedders are siblings"
 type = "layers"
 containers = ["fimi_interprt_agent.pipeline.models"]
 layers = [
-    "decisions | writers",
+    "decisions | writers | embedders",
 ]
 exhaustive = true
 

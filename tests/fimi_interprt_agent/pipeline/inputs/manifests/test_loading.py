@@ -196,3 +196,72 @@ def test_job_key_changes_when_extra_changes(tmp_path):
     manifest = loading.read(_make_run(tmp_path), root=tmp_path)
 
     assert _key(manifest, {"taxonomy": "t1"}) != _key(manifest, {"taxonomy": "t2"})
+
+
+def _chunked(folder: Path) -> Path:
+    raw = _manifest_dict()
+    raw["chunks"] = {
+        "path": "chunks.parquet",
+        "id_column": "id",
+        "parent_column": "message_id",
+        "text_column": "text",
+        "cluster_column": "cluster",
+        "embeddings": {"path": "chunk_embeddings.npz", "model": "m", "revision": "c"},
+    }
+    path = _make_run(folder, raw)
+    pq.write_table(
+        pa.table({"id": ["k"], "message_id": ["a"], "text": ["x"], "cluster": ["c"]}),
+        folder / "chunks.parquet",
+    )
+    np.savez(
+        folder / "chunk_embeddings.npz",
+        ids=np.array(["k"]),
+        vectors=np.ones((1, 3), dtype=np.float32),
+    )
+    return path
+
+
+def test_a_chunks_part_round_trips_with_its_paths_resolved_and_relative(tmp_path):
+    manifest = loading.read(_chunked(tmp_path), root=tmp_path)
+
+    loading.write(manifest, tmp_path / "again.json")
+    again = loading.read(tmp_path / "again.json", root=tmp_path)
+
+    assert again == manifest
+    assert manifest.chunks is not None
+    assert manifest.chunks.embeddings.path == (tmp_path / "chunk_embeddings.npz")
+    written = json.loads((tmp_path / "again.json").read_text(encoding="utf-8"))
+    assert written["chunks"]["path"] == "chunks.parquet"
+    assert written["chunks"]["embeddings"]["path"] == "chunk_embeddings.npz"
+
+
+def test_a_manifest_without_chunks_is_written_without_the_key(tmp_path):
+    manifest = loading.read(_make_run(tmp_path), root=tmp_path)
+
+    loading.write(manifest, tmp_path / "again.json")
+
+    assert "chunks" not in json.loads((tmp_path / "again.json").read_text("utf-8"))
+
+
+def test_a_missing_chunk_embeddings_file_is_refused(tmp_path):
+    path = _chunked(tmp_path)
+    (tmp_path / "chunk_embeddings.npz").unlink()
+
+    with pytest.raises(DataError, match=r"chunks\.embeddings"):
+        loading.read(path, root=tmp_path)
+
+
+def test_job_key_leaves_out_where_the_chunk_files_lie(tmp_path):
+    manifest = loading.read(_chunked(tmp_path), root=tmp_path)
+    assert manifest.chunks is not None
+    moved = manifest.model_copy(
+        update={
+            "chunks": manifest.chunks.model_copy(
+                update={"path": tmp_path / "elsewhere.parquet"}
+            )
+        }
+    )
+
+    assert loading.job_key(moved, loading.fingerprints(manifest), extra={}) == (
+        loading.job_key(manifest, loading.fingerprints(manifest), extra={})
+    )

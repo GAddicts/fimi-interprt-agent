@@ -38,3 +38,21 @@ def test_texts_map_ids_to_text_with_null_as_empty(tmp_path):
 def test_missing_text_column_is_a_data_error(tmp_path):
     with pytest.raises(DataError, match="column text"):
         report.read_texts(_manifest(tmp_path, "text"))
+
+
+def test_titles_and_chunk_texts_are_empty_when_the_manifest_names_none(tmp_path):
+    manifest = _manifest(tmp_path, "body")
+
+    assert report.read_titles(manifest) == {}
+    assert report.read_chunk_texts(manifest) == {}
+
+
+def test_titles_come_from_the_title_column_a_null_one_empty(tmp_path):
+    manifest = _manifest(tmp_path, "body")
+    titled = manifest.model_copy(
+        update={
+            "messages": manifest.messages.model_copy(update={"title_column": "body"})
+        }
+    )
+
+    assert report.read_titles(titled) == {"m1": "hello", "m2": ""}

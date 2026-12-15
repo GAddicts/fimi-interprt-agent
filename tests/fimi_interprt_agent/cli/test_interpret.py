@@ -14,6 +14,7 @@ from fimi_interprt_agent import paths
 from fimi_interprt_agent.cli import interpret, name_clusters, place_clusters
 from fimi_interprt_agent.pipeline.inputs.manifests import loading
 from fimi_interprt_agent.pipeline.inputs.manifests.schema import (
+    ChunksPart,
     ClustersPart,
     EmbeddingsPart,
     Manifest,
@@ -351,3 +352,159 @@ def test_too_many_pairs_to_confirm_stop_the_run_after_the_naming_tables(
     assert not (run_dir / "evidence.parquet").exists()
     # Only the first check of the models reached System 2.
     assert len(SYSTEM_TWO.read) == 1
+
+
+def _write_chunks(folder):
+    """Cut each message in two chunks and cluster them apart from the messages.
+
+    Every message's first chunk repeats the same sentence; `k1` holds those of
+    cluster a, `k2` their second chunks, `k3` both chunks of cluster b, and the
+    chunks of the messages in no cluster are in none.
+    """
+    _write_manifest(folder)
+    (folder / "taxonomy.yaml").write_text(TAXONOMY, encoding="utf-8")
+    ids = [f"{c}{i}" for c, n in SIZES.items() for i in range(n)] + UNCLUSTERED
+    rows = []
+    for m in ids:
+        cluster = {"a": ("k1", "k2"), "b": ("k3", "k3"), "x": (None, None)}[m[0]]
+        rows.append((f"{m}-1", m, "Bread prices rose in 2026.", cluster[0]))
+        rows.append((f"{m}-2", m, f"Note {m}.", cluster[1]))
+    pq.write_table(
+        pa.table(
+            {
+                "id": [r[0] for r in rows],
+                "message_id": [r[1] for r in rows],
+                "text": [r[2] for r in rows],
+                "cluster": [r[3] for r in rows],
+            }
+        ),
+        folder / "chunks.parquet",
+    )
+    vectors = np.random.default_rng(1).normal(size=(len(rows), 8))
+    np.savez(
+        folder / "chunk_embeddings.npz",
+        ids=np.array([r[0] for r in rows]),
+        vectors=vectors,
+    )
+    manifest = loading.read(folder / "manifest.json", root=folder)
+    chunks = ChunksPart(
+        path=folder / "chunks.parquet",
+        id_column="id",
+        parent_column="message_id",
+        text_column="text",
+        cluster_column="cluster",
+        embeddings=EmbeddingsPart(
+            path=folder / "chunk_embeddings.npz", model="m", revision="r"
+        ),
+    )
+    loading.write(
+        manifest.model_copy(update={"chunks": chunks}), folder / "manifest.json"
+    )
+
+
+CHUNKED = [
+    "chunk_naming.enabled=true",
+    "chunk_naming.exact_depth=4",
+    "chunk_naming.tail_window=2",
+    "chunk_naming.tail_sample=2",
+]
+
+
+def test_chunk_naming_merges_counts_and_quotes_the_parent_messages(
+    tmp_path, monkeypatch, capsys
+):
+    _write_chunks(tmp_path)
+
+    run_dir = _run(tmp_path, monkeypatch, "chunked", *CHUNKED)
+
+    names = {p.name for p in run_dir.iterdir()}
+    assert names >= {
+        "chunk_clusters.parquet",
+        "chunk_candidates.parquet",
+        "chunk_merge_pairs.parquet",
+        "chunk_assignments.parquet",
+        "narratives.parquet",
+        "assignments.parquet",
+        "evidence.parquet",
+    }
+    # Every cluster proposes the same sentence: one narrative, merged unasked.
+    (narrative,) = pq.read_table(run_dir / "narratives.parquet").to_pylist()
+    assert narrative["cluster_ids"] == ["k1", "k2", "k3"]
+    assert (narrative["candidates"], narrative["merge_round"]) == (3, 1)
+    pairs = pq.read_table(run_dir / "chunk_merge_pairs.parquet").to_pylist()
+    assert pairs and not any(p["asked"] for p in pairs)
+    # System 1 and System 2 say every chunk states it: all 14 messages count.
+    assert (narrative["status"], narrative["parents_exact"]) == ("selected", 14)
+    assert (narrative["summary_status"], narrative["evidence_status"]) == ("ok", "ok")
+    reads = pq.read_table(run_dir / "chunk_assignments.parquet").to_pylist()
+    sampled = [r for r in reads if r["sampled"]]
+    assert narrative["estimated"] and narrative["tail_answered"] == len(sampled) > 0
+    assert narrative["chunks_total"] >= narrative["chunks_exact"]
+    messages = pq.read_table(tmp_path / "messages.parquet").to_pydict()
+    texts = dict(zip(messages["id"], messages["text"], strict=True))
+    quotes = pq.read_table(run_dir / "evidence.parquet").to_pylist()
+    assert quotes
+    assert all(
+        texts[q["message_id"]][q["start"] : q["end"]] == q["quote"] for q in quotes
+    )
+    summary = json.loads((run_dir / "summary.json").read_text("utf-8"))
+    assert list(summary) == ["placement", "naming", "evidence", "summary"]
+    assert (summary["naming"]["narratives"], summary["naming"]["not_located"]) == (1, 0)
+    assert "chunk naming: 3 of 3 chunk clusters named" in capsys.readouterr().out
+
+
+def test_chunk_naming_counts_only_the_parents_system_two_confirms(
+    tmp_path, monkeypatch
+):
+    _write_chunks(tmp_path)
+    SYSTEM_TWO.read.clear()
+
+    run_dir = _run(
+        tmp_path,
+        monkeypatch,
+        "confirmed",
+        *CHUNKED,
+        "decider@system_two=constant",
+        "system_two.answer=unrelated",
+    )
+
+    (narrative,) = pq.read_table(run_dir / "narratives.parquet").to_pylist()
+    # System 2 confirms only the chunks that read `Note a`.
+    assert narrative["parents_exact"] == 8
+    rows = pq.read_table(run_dir / "assignments.parquet").to_pylist()
+    assert {r["message_id"] for r in rows} == {f"a{i}" for i in range(8)}
+    assert all(r["confirmed"] for r in rows)
+    quotes = pq.read_table(run_dir / "evidence.parquet").to_pylist()
+    assert quotes and all(q["quote"].startswith("Note a") for q in quotes)
+
+
+def test_chunk_naming_without_a_chunks_part_stops_before_any_call(
+    tmp_path, monkeypatch, capsys
+):
+    with pytest.raises(SystemExit) as exit_info:
+        _run(tmp_path, monkeypatch, "nochunks", "chunk_naming.enabled=true")
+
+    assert exit_info.value.code == 2
+    assert "no chunks part" in capsys.readouterr().err
+    assert not (tmp_path / "runs" / "nochunks").exists()
+
+
+def test_an_embedder_of_another_revision_than_the_chunks_is_refused_before_the_run(
+    tmp_path, monkeypatch, capsys
+):
+    _write_chunks(tmp_path)
+
+    with pytest.raises(SystemExit) as exit_info:
+        _run(
+            tmp_path,
+            monkeypatch,
+            "revised",
+            *CHUNKED,
+            "embedder=openai_compatible",
+            "embedder.model=m",
+            "embedder.revision=other",
+        )
+
+    assert exit_info.value.code == 2
+    assert "set embedder.revision to r" in capsys.readouterr().err
+    assert not (tmp_path / "runs" / "revised").exists()

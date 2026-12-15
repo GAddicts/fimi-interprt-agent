@@ -21,8 +21,13 @@ from fimi_interprt_agent.pipeline.models.decisions.base import (
     DeciderConfig,
     DeciderFactory,
 )
+from fimi_interprt_agent.pipeline.models.embedders.base import (
+    EmbedderConfig,
+    EmbedderFactory,
+)
 from fimi_interprt_agent.pipeline.models.writers.base import WriterConfig, WriterFactory
 from fimi_interprt_agent.pipeline.steps.evidence.steps import EvidenceConfig
+from fimi_interprt_agent.pipeline.steps.naming.chunks import ChunkNamingConfig
 from fimi_interprt_agent.pipeline.steps.naming.steps import NamingConfig
 from fimi_interprt_agent.pipeline.steps.placement.steps import PlacementConfig
 from fimi_interprt_agent.pipeline.steps.sampling.sets import SamplingConfig
@@ -246,6 +251,7 @@ class InterpretConfig(EntryConfig):
     sampling: SamplingConfig = SamplingConfig()
     placement: PlacementConfig = PlacementConfig()
     naming: NamingConfig = NamingConfig()
+    chunk_naming: ChunkNamingConfig = ChunkNamingConfig()
     support: SupportConfig = SupportConfig()
     evidence: EvidenceConfig = EvidenceConfig()
     summary: SummaryConfig = SummaryConfig()
@@ -274,6 +280,8 @@ class InterpretConfig(EntryConfig):
     system_one: SerializeAsAny[DeciderConfig]
     system_two: SerializeAsAny[DeciderConfig]
     writer: SerializeAsAny[WriterConfig]
+    # Built only with chunk_naming.enabled: embeds the candidates' sentences.
+    embedder: SerializeAsAny[EmbedderConfig]
 
     @field_validator("system_one", "system_two", mode="before")
     @classmethod
@@ -284,6 +292,11 @@ class InterpretConfig(EntryConfig):
     @classmethod
     def _writer_by_kind(cls, data: Mapping[str, Any] | KindConfig) -> KindConfig:
         return WriterFactory.validate(data)
+
+    @field_validator("embedder", mode="before")
+    @classmethod
+    def _embedder_by_kind(cls, data: Mapping[str, Any] | KindConfig) -> KindConfig:
+        return EmbedderFactory.validate(data)
 
 
 GENERATED = (
@@ -310,6 +323,6 @@ GENERATED = (
     ConfigFile(
         "defaults/interpret.yaml",
         InterpretConfig,
-        groups=("system_one", "system_two", "writer"),
+        groups=("system_one", "system_two", "writer", "embedder"),
     ),
 )
