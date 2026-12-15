@@ -75,9 +75,11 @@ _READS_SCHEMA = pa.schema(
         ("sampled", pa.bool_()),
         ("system_one", pa.string()),
         ("states", pa.float64()),
+        ("confirm_asked", pa.bool_()),
         ("confirmed", pa.bool_()),
     ]
 )
+_ESTIMATES = ("chunks_exact", "parents_exact", "chunks_tail", "parents_tail")
 _COUNT_COLUMNS = [
     ("list", pa.string()),
     ("cluster_ids", pa.list_(pa.string())),
@@ -85,18 +87,23 @@ _COUNT_COLUMNS = [
     ("candidates", pa.int64()),
     ("merge_round", pa.int64()),
     ("read_depth", pa.int64()),
-    ("chunks_exact", pa.int64()),
-    ("parents_exact", pa.int64()),
+    ("yes_chunks", pa.int64()),
+    ("yes_parents", pa.int64()),
+    ("confirmed_chunks", pa.int64()),
+    ("confirmed_parents", pa.int64()),
+    *(
+        (f"{name}{end}", pa.float64())
+        for name in _ESTIMATES
+        for end in ("", "_low", "_high")
+    ),
+    ("exact_estimated", pa.bool_()),
+    ("tail_estimated", pa.bool_()),
     ("estimated", pa.bool_()),
     ("tail_chunks", pa.int64()),
     ("tail_answered", pa.int64()),
+    ("tail_yes", pa.int64()),
+    ("tail_confirm_answered", pa.int64()),
     ("tail_confirmed", pa.int64()),
-    ("chunks_tail", pa.float64()),
-    ("chunks_tail_low", pa.float64()),
-    ("chunks_tail_high", pa.float64()),
-    ("parents_tail", pa.float64()),
-    ("parents_tail_low", pa.float64()),
-    ("parents_tail_high", pa.float64()),
     ("chunks_total", pa.float64()),
     ("parents_total", pa.float64()),
 ]
@@ -153,9 +160,9 @@ def write(
         pa.Table.from_pylist([asdict(p) for p in pairs], schema=_PAIRS_SCHEMA),
         run_dir / _PAIRS_FILE,
     )
-    rows = [{**asdict(r), "system_one": r.verdict} for r in reads]
-    for row in rows:
-        del row["verdict"]
+    rows = [
+        {**asdict(r), "system_one": r.verdict, "confirm_asked": r.asked} for r in reads
+    ]
     pq.write_table(
         pa.Table.from_pylist(rows, schema=_READS_SCHEMA), run_dir / _READS_FILE
     )
@@ -198,7 +205,12 @@ def write_narratives(
 
 def _narrative_row(n: ChunkNarrative) -> dict[str, object]:
     t = n.totals
-    tail, parents_tail = t.chunks_tail, t.parents_tail
+    estimates: dict[str, object] = {}
+    for name in _ESTIMATES:
+        found = getattr(t, name)
+        estimates[name] = None if found is None else found.value
+        estimates[f"{name}_low"] = None if found is None else found.low
+        estimates[f"{name}_high"] = None if found is None else found.high
     return {
         "id": n.id,
         "cluster_id": n.cluster_id,
@@ -210,9 +222,9 @@ def _narrative_row(n: ChunkNarrative) -> dict[str, object]:
         "status": n.judgement.status,
         "reason": n.judgement.reason,
         "covered_by": None,
-        "families": t.parents_exact,
+        "families": t.confirmed_parents,
         "unclustered": n.unclustered,
-        "messages": t.parents_exact,
+        "messages": t.confirmed_parents,
         "disputing": n.disputing,
         "clusters": n.clusters,
         "sources": n.sources,
@@ -226,18 +238,19 @@ def _narrative_row(n: ChunkNarrative) -> dict[str, object]:
         "candidates": n.candidates,
         "merge_round": n.merge_round,
         "read_depth": n.read_depth,
-        "chunks_exact": t.chunks_exact,
-        "parents_exact": t.parents_exact,
+        "yes_chunks": t.yes_chunks,
+        "yes_parents": t.yes_parents,
+        "confirmed_chunks": t.confirmed_chunks,
+        "confirmed_parents": t.confirmed_parents,
+        **estimates,
+        "exact_estimated": t.chunks_exact.estimated,
+        "tail_estimated": t.tail_estimated,
         "estimated": t.estimated,
         "tail_chunks": t.tail_chunks,
         "tail_answered": t.tail_answered,
+        "tail_yes": t.tail_yes,
+        "tail_confirm_answered": t.tail_confirm_answered,
         "tail_confirmed": t.tail_confirmed,
-        "chunks_tail": None if tail is None else tail.value,
-        "chunks_tail_low": None if tail is None else tail.low,
-        "chunks_tail_high": None if tail is None else tail.high,
-        "parents_tail": None if parents_tail is None else parents_tail.value,
-        "parents_tail_low": None if parents_tail is None else parents_tail.low,
-        "parents_tail_high": None if parents_tail is None else parents_tail.high,
         "chunks_total": t.chunks_total,
         "parents_total": t.parents_total,
     }

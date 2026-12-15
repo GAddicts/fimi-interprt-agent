@@ -54,6 +54,7 @@ chunk_naming:
   tail_window: 250  # the last ranks read whose share of chunks System 1 says state decides whether the next step, and past exact_depth the sample, is read
   min_tail_share: 0.05  # from this share in tail_window, the next step is read, and a random sample of the chunks beyond exact_depth estimates how many state it
   tail_sample: 1000  # chunks in that sample
+  confirm_sample: 30  # System 2 confirms at most this many of a narrative's chunk families System 1 says state it, drawn at random from the exact set and the tail sample in proportion to them, and the counts are scaled by the share it confirms; null: every one
   enabled: false  # true: interpret places the messages, names the manifest's chunk clusters, merges their candidates by meaning, counts the chunks that state each narrative and has System 2 confirm them whatever support.confirm says
   min_on_topic_share: 0.5  # provisional; a chunk cluster is named only when at least this share of its chunks come from messages placed on a topic
   min_parents: 2  # provisional; a chunk cluster is named only when its chunks come from at least this many messages

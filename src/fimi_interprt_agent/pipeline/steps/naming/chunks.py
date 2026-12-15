@@ -29,6 +29,7 @@ from fimi_interprt_agent.pipeline.steps.sampling.passages import Passage
 from fimi_interprt_agent.pipeline.steps.support import counting
 from fimi_interprt_agent.pipeline.steps.support.counting import (
     CountConfig,
+    CountedChunk,
     Shortlist,
     Totals,
 )
@@ -46,6 +47,8 @@ type PairKind = Literal["shortlist", "member"]
 # System 1's probability that each sentence, read as a text, states the other.
 type Both = tuple[float, float]
 type Judge = Callable[[Sequence[tuple[str, str]]], Sequence[Both | None]]
+# Characters of a chunk's piece looked up alone when the chunk is no verbatim slice.
+_ANCHOR_CHARS = 40
 
 
 class ChunkNamingConfig(CountConfig):
@@ -488,14 +491,32 @@ class _Merging:
 def locate(chunk: str, parent: str, *, passage_chars: int) -> Passage | None:
     """Return where a chunk's text lies in its message's text; None when it does not.
 
-    The chunk is stripped first; an empty one lies nowhere. A chunk longer than
-    `passage_chars` keeps only its start.
+    The chunk is stripped first; an empty one lies nowhere. A chunker may clean
+    the text it cuts, dropping hashtags, emoji or mentions, so a chunk that is no
+    verbatim slice is placed by its pieces of `_ANCHOR_CHARS` characters: from
+    where the first piece found in the parent starts, less the characters before
+    it, to where the last one found ends, plus the characters after it. A span
+    more than twice the chunk's length is no match. The span keeps at most
+    `passage_chars` characters from its start.
     """
     needle = chunk.strip()
-    start = parent.find(needle) if needle else -1
-    if start < 0:
+    if not needle:
         return None
-    return Passage(start, start + min(len(needle), passage_chars))
+    start = parent.find(needle)
+    if start >= 0:
+        return Passage(start, start + min(len(needle), passage_chars))
+    size = min(_ANCHOR_CHARS, len(needle))
+    offsets = sorted({*range(0, len(needle) - size + 1, size), len(needle) - size})
+    hits = [(o, parent.find(needle[o : o + size])) for o in offsets]
+    found = [(o, at) for o, at in hits if at >= 0]
+    if not found:
+        return None
+    (first_o, first_at), (last_o, last_at) = found[0], found[-1]
+    start = max(first_at - first_o, 0)
+    end = min(last_at + len(needle) - last_o, len(parent))
+    if end <= start or end - start > 2 * len(needle):
+        end = min(first_at + len(needle) - first_o, len(parent))
+    return Passage(start, min(end, start + passage_chars))
 
 
 @frozen
@@ -505,8 +526,9 @@ class ChunkRead:
     `rank` is the chunk's rank among its narrative's pool, None for an own
     cluster's chunk outside it; `sampled` marks a chunk of the tail sample.
     `verdict` and `states` are System 1's on the chunk's duplicate family, None
-    when its call got no answer; `confirmed` is System 2's, None when it was not
-    asked or got no answer.
+    when its call got no answer; `asked` tells whether System 2 was asked about
+    the family, and `confirmed` is its answer, None when it was not asked or got
+    no answer.
     """
 
     narrative_id: str
@@ -516,6 +538,7 @@ class ChunkRead:
     sampled: bool
     verdict: Verdict | None
     states: float | None
+    asked: bool
     confirmed: bool | None
 
 
@@ -574,13 +597,15 @@ class ChunkInputs:
 class Counted:
     """What both systems said of each narrative's chunks, and what was read.
 
-    `verdicts` and `confirmed` are keyed by (narrative, chunk); `shortlists` and
+    `verdicts`, `asked` and `confirmed` are keyed by (narrative, chunk): System
+    1's verdict, whether System 2 was asked, and its answer; `shortlists` and
     `samples` by narrative, a sample as (row, rank) pairs. `at_most` is the bound
     the guard checked, `decisions` the System 1 decisions made, `elapsed_s` the
     confirmation's time.
     """
 
     verdicts: Mapping[tuple[str, str], Assignment]
+    asked: Mapping[tuple[str, str], bool]
     confirmed: Mapping[tuple[str, str], bool | None]
     shortlists: Mapping[str, Shortlist]
     samples: Mapping[str, Sequence[tuple[int, int]]]
@@ -663,16 +688,18 @@ def assemble(
         reads += mine
         exact = [r for r in mine if not r.sampled]
         totals = counting.count_totals(
-            [r.chunk_id for r in exact if r.confirmed],
-            None
-            if rep not in counted.samples
-            else {
-                r.chunk_id: counting.sample_value(r.verdict, confirmed=r.confirmed)
+            [
+                CountedChunk(
+                    chunk=r.chunk_id,
+                    parent=r.parent_id,
+                    sampled=r.sampled,
+                    states=None if r.verdict is None else r.verdict == "states",
+                    asked=r.asked,
+                    confirmed=r.confirmed,
+                )
                 for r in mine
-                if r.sampled
-            },
+            ],
             tail_chunks=found.tail_size,
-            parents=parents,
         )
         best = best_chunks(exact)
         for parent, read in sorted(best.items()):
@@ -745,6 +772,7 @@ def _read(
         sampled=sampled,
         verdict=verdict.verdict,
         states=verdict.states,
+        asked=counted.asked[(rep, chunk)],
         confirmed=counted.confirmed[(rep, chunk)],
     )
 
@@ -783,7 +811,7 @@ def _narrative(
         merge_round=merge_round,
         read_depth=read_depth,
         kind=kind,
-        judgement=counting.judge_count(totals.parents_exact, settings=support),
+        judgement=counting.judge_count(totals, settings=support),
         totals=totals,
         unclustered=sum(not in_cluster(info, p) for p in best),
         disputing=sum(r.verdict == "disputes" for r in exact),

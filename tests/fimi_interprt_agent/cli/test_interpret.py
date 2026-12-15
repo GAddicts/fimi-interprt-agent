@@ -511,3 +511,27 @@ def test_an_embedder_of_another_revision_than_the_chunks_is_refused_before_the_r
     assert exit_info.value.code == 2
     assert "set embedder.revision to r" in capsys.readouterr().err
     assert not (tmp_path / "runs" / "revised").exists()
+
+
+def test_a_confirmation_sample_scales_the_counts_and_quotes_only_confirmed_parents(
+    tmp_path, monkeypatch
+):
+    _write_chunks(tmp_path)
+
+    run_dir = _run(
+        tmp_path, monkeypatch, "sampled", *CHUNKED, "chunk_naming.confirm_sample=3"
+    )
+
+    (narrative,) = pq.read_table(run_dir / "narratives.parquet").to_pylist()
+    summary = json.loads((run_dir / "summary.json").read_text("utf-8"))
+    assert summary["naming"]["confirm"]["pairs"] == 3
+    assert (narrative["exact_estimated"], narrative["estimated"]) == (True, True)
+    # Every chunk states it and System 2 confirms all it reads: the estimate
+    # comes back to every message although few were read.
+    assert narrative["parents_exact"] == pytest.approx(narrative["yes_parents"])
+    assert narrative["confirmed_parents"] < narrative["yes_parents"]
+    rows = pq.read_table(run_dir / "assignments.parquet").to_pylist()
+    assert len(rows) == narrative["confirmed_parents"] == narrative["families"]
+    reads = pq.read_table(run_dir / "chunk_assignments.parquet").to_pylist()
+    assert sum(r["confirm_asked"] for r in reads) >= 3
+    assert all(r["confirmed"] is None for r in reads if not r["confirm_asked"])

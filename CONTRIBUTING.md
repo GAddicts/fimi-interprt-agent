@@ -267,8 +267,11 @@ the pair the same when both reach `merge_threshold`. `support/counting.py` decid
 `advance` reads the next step. `chunk_stage.py`'s `_read_steps` runs each step as one batch over every narrative still
 going, so the calls stay at full concurrency, and the guard counts every narrative read to `exact_depth`.
 `samples_tail` passes only a narrative read to `exact_depth` whose window still passes; `draw_tail` samples beyond
-with the narrative's generator (`sets.cluster_rng` of the seed and its id), and `count_totals` turns confirmations
-(`sample_value`) into the exact counts and the tail's estimates with `wilson`. A shortlist drops its tail's rows once
+with the narrative's generator (`sets.cluster_rng` of the seed and its id). `draw_confirmations` picks the yes
+families System 2 reads, at most `confirm_sample` split between the exact set and the tail, with a generator of the
+seed and `<id>/confirm`, and `count_totals` scales System 1's yes counts by the shares System 2 confirmed, with
+`wilson`, counting outright what it read in full; `judge_count` gives the status. `chunks.locate` places a chunk in
+its message by pieces of 40 characters when the chunker cleaned the text it cut, so it is no verbatim slice. A shortlist drops its tail's rows once
 read (`slim`), so a large pool is held for one narrative at a time; a sampled one is ranked again. Chunks with equal
 texts are one family, read and confirmed once.
 

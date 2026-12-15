@@ -21,7 +21,6 @@ from nuikit.errors import ConfigError
 from fimi_interprt_agent.pipeline.steps.support.steps import (
     Judgement,
     SupportConfig,
-    Verdict,
 )
 
 # The normal quantile of a two-sided 95% interval.
@@ -56,6 +55,13 @@ class CountConfig(Schema):
         "random sample of the chunks beyond exact_depth estimates how many state it",
     )
     tail_sample: PositiveInt = Field(default=1000, description="chunks in that sample")
+    confirm_sample: PositiveInt | None = Field(
+        default=30,
+        description="System 2 confirms at most this many of a narrative's chunk "
+        "families System 1 says state it, drawn at random from the exact set and "
+        "the tail sample in proportion to them, and the counts are scaled by the "
+        "share it confirms; null: every one",
+    )
 
     @model_validator(mode="after")
     def _window_within_step(self) -> Self:
@@ -230,6 +236,42 @@ def draw_tail(
     return [(int(found.tail[i]), int(found.tail_ranks[i])) for i in picked.tolist()]
 
 
+def draw_confirmations(
+    exact: Sequence[str],
+    tail: Sequence[str],
+    *,
+    settings: CountConfig,
+    rng: np.random.Generator,
+) -> tuple[list[str], list[str]]:
+    """Return the families System 2 confirms, of the exact set and of the tail.
+
+    `exact` and `tail` are a narrative's families System 1 says state it. All of
+    them when `confirm_sample` is None or they are no more; else `confirm_sample`
+    drawn without replacement, split in proportion to the two, at least one from
+    each that has any; each part keeps its input order. Nothing is drawn from
+    `rng` when all are taken.
+    """
+    size = settings.confirm_sample
+    if size is None or len(exact) + len(tail) <= size:
+        return list(exact), list(tail)
+    share = round(size * len(exact) / (len(exact) + len(tail)))
+    if exact:
+        share = max(share, 1)
+    if tail:
+        share = min(share, size - 1)
+    from_exact = min(share, len(exact))
+    from_tail = min(size - from_exact, len(tail))
+    from_exact = min(size - from_tail, len(exact))
+    return _draw(exact, from_exact, rng), _draw(tail, from_tail, rng)
+
+
+def _draw(items: Sequence[str], count: int, rng: np.random.Generator) -> list[str]:
+    if count >= len(items):
+        return list(items)
+    picked = set(rng.choice(len(items), size=count, replace=False).tolist())
+    return [item for i, item in enumerate(items) if i in picked]
+
+
 def wilson(successes: int, trials: int) -> tuple[float, float]:
     """Return the 95% Wilson score interval of a share of `successes` in `trials`.
 
@@ -251,112 +293,182 @@ def wilson(successes: int, trials: int) -> tuple[float, float]:
 
 @frozen
 class Estimate:
-    """A figure of the tail estimated from its sample, with its 95% interval."""
+    """A figure estimated from a sample, with its 95% interval.
+
+    `estimated` is False when it was counted outright, its bounds then equal to
+    it.
+    """
 
     value: float
     low: float
     high: float
+    estimated: bool = True
+
+    @classmethod
+    def counted(cls, value: int) -> Estimate:
+        """Return a figure counted outright."""
+        return cls(float(value), float(value), float(value), estimated=False)
+
+
+@frozen
+class CountedChunk:
+    """A chunk read about a narrative, as the counts see it.
+
+    `states` is System 1's: True when it says the chunk states the narrative,
+    None when its call got no answer. `asked` tells whether System 2 was asked
+    about the chunk's family, and `confirmed` is its answer, None when it was
+    not asked or gave none. `sampled` marks a chunk of the tail sample.
+    """
+
+    chunk: str
+    parent: str
+    sampled: bool
+    states: bool | None
+    asked: bool
+    confirmed: bool | None
 
 
 @frozen
 class Totals:
     """How many chunks and parent messages state a narrative.
 
-    `chunks_exact` and `parents_exact` count those System 2 confirmed in the
-    exact set. With `estimated`, `tail_chunks` is the tail's size, the sample's
-    `tail_answered` chunks have a confirmation of which `tail_confirmed` confirm,
-    and `chunks_tail` and `parents_tail` estimate the tail's share; else those
-    are None.
+    In the exact set, System 1 says `yes_chunks` chunks of `yes_parents`
+    messages state it, and System 2 confirmed `confirmed_chunks` of
+    `confirmed_parents`, the messages evidence quotes. `chunks_exact` and
+    `parents_exact` scale the yes counts by the confirmed share of what System 2
+    read; they are counted outright when it read every yes family. With a tail
+    sample, `tail_chunks` is the tail's size, System 1 answered about
+    `tail_answered` sampled chunks and said `tail_yes` state it, System 2
+    answered about `tail_confirm_answered` of those and confirmed
+    `tail_confirmed`; `chunks_tail` and `parents_tail` estimate the tail, else
+    None.
     """
 
-    chunks_exact: int
-    parents_exact: int
-    estimated: bool
+    yes_chunks: int
+    yes_parents: int
+    confirmed_chunks: int
+    confirmed_parents: int
+    chunks_exact: Estimate
+    parents_exact: Estimate
     tail_chunks: int
     tail_answered: int
+    tail_yes: int
+    tail_confirm_answered: int
     tail_confirmed: int
     chunks_tail: Estimate | None
     parents_tail: Estimate | None
 
     @property
+    def tail_estimated(self) -> bool:
+        """Tell whether the tail was sampled and estimated."""
+        return self.chunks_tail is not None
+
+    @property
+    def estimated(self) -> bool:
+        """Tell whether any figure is estimated rather than counted."""
+        return self.tail_estimated or self.chunks_exact.estimated
+
+    @property
     def chunks_total(self) -> float:
         """Return the exact chunks plus the tail's estimate, if any."""
         tail = 0.0 if self.chunks_tail is None else self.chunks_tail.value
-        return self.chunks_exact + tail
+        return self.chunks_exact.value + tail
 
     @property
     def parents_total(self) -> float:
         """Return the exact parents plus the tail's estimate, if any."""
         tail = 0.0 if self.parents_tail is None else self.parents_tail.value
-        return self.parents_exact + tail
+        return self.parents_exact.value + tail
 
 
-def sample_value(verdict: Verdict | None, *, confirmed: bool | None) -> bool | None:
-    """Return a sampled chunk's value for `count_totals` from both systems' answers.
+def count_totals(reads: Sequence[CountedChunk], *, tail_chunks: int) -> Totals:
+    """Return a narrative's totals from its chunks read and both systems' answers.
 
-    None when System 1 gave no answer; False when it says the chunk does not
-    state; else System 2's confirmation, None when it gave none.
+    The exact set's chunks are the yes chunks times the share of the yes chunks
+    System 2 answered about that it confirmed, with the Wilson interval of that
+    share. Its parents are the yes parents times the share of the parents with a
+    chunk System 2 answered about that have a confirmed one. Both are counted
+    outright when System 2 was asked about every yes chunk; a yes chunk whose
+    call failed then counts nowhere. The tail's chunks are `tail_chunks` times
+    System 1's yes share of the sample times System 2's confirmed share of the
+    sample's yes chunks it answered about; its interval multiplies the bounds of
+    the two shares. Its parents scale that by the parents new to the exact set
+    per confirmed sampled chunk.
     """
-    if verdict is None:
-        return None
-    if verdict != "states":
-        return False
-    return confirmed
-
-
-def count_totals(
-    exact_confirmed: Collection[str],
-    sample: Mapping[str, bool | None] | None,
-    *,
-    tail_chunks: int,
-    parents: Mapping[str, str],
-) -> Totals:
-    """Return a narrative's totals from its confirmed chunks and its tail sample.
-
-    `exact_confirmed` holds the exact set's confirmed chunks; `sample` maps each
-    sampled chunk to whether it counts as stating it: False when System 1 said it
-    does not state it or System 2 did not confirm it, None when a call got no
-    answer; `sample` is None when the tail was not sampled. A None chunk counts
-    nowhere. The tail's chunks are the confirmed share of the
-    sample times `tail_chunks`, with the Wilson interval; its parents scale that
-    by the sample's parents new to the exact set per confirmed sampled chunk.
-    `parents` maps each chunk to its message.
-    """
-    exact_parents = {parents[c] for c in exact_confirmed}
-    if sample is None:
-        return Totals(
-            chunks_exact=len(exact_confirmed),
-            parents_exact=len(exact_parents),
-            estimated=False,
-            tail_chunks=tail_chunks,
-            tail_answered=0,
-            tail_confirmed=0,
-            chunks_tail=None,
-            parents_tail=None,
+    exact = [r for r in reads if not r.sampled]
+    yes = [r for r in exact if r.states]
+    answered = [r for r in yes if r.asked and r.confirmed is not None]
+    confirmed = [r for r in answered if r.confirmed]
+    yes_parents = {r.parent for r in yes}
+    confirmed_parents = {r.parent for r in confirmed}
+    if all(r.asked for r in yes):
+        chunks_exact = Estimate.counted(len(confirmed))
+        parents_exact = Estimate.counted(len(confirmed_parents))
+    else:
+        chunks_exact = _scaled(len(yes), len(confirmed), len(answered))
+        parents_exact = _scaled(
+            len(yes_parents),
+            len(confirmed_parents),
+            len({r.parent for r in answered}),
         )
-    answered = [c for c, v in sample.items() if v is not None]
-    confirmed = [c for c, v in sample.items() if v]
+    tail = [r for r in reads if r.sampled]
+    told = [r for r in tail if r.states is not None]
+    tail_yes = [r for r in told if r.states]
+    checked = [r for r in tail_yes if r.asked and r.confirmed is not None]
+    tail_confirmed = [r for r in checked if r.confirmed]
     chunks_tail = parents_tail = None
-    if answered:
-        low, high = wilson(len(confirmed), len(answered))
-        share = len(confirmed) / len(answered)
-        chunks_tail = Estimate(
-            share * tail_chunks, low * tail_chunks, high * tail_chunks
+    if told and (checked or not tail_yes):
+        chunks_tail = _tail(
+            len(tail_yes), len(told), tail_confirmed, checked, tail_chunks
         )
-        new = {parents[c] for c in confirmed} - exact_parents
-        ratio = len(new) / len(confirmed) if confirmed else 0.0
+        new = {r.parent for r in tail_confirmed} - confirmed_parents
+        ratio = len(new) / len(tail_confirmed) if tail_confirmed else 0.0
         parents_tail = Estimate(
             chunks_tail.value * ratio, chunks_tail.low * ratio, chunks_tail.high * ratio
         )
     return Totals(
-        chunks_exact=len(exact_confirmed),
-        parents_exact=len(exact_parents),
-        estimated=True,
+        yes_chunks=len(yes),
+        yes_parents=len(yes_parents),
+        confirmed_chunks=len(confirmed),
+        confirmed_parents=len(confirmed_parents),
+        chunks_exact=chunks_exact,
+        parents_exact=parents_exact,
         tail_chunks=tail_chunks,
-        tail_answered=len(answered),
-        tail_confirmed=len(confirmed),
+        tail_answered=len(told),
+        tail_yes=len(tail_yes),
+        tail_confirm_answered=len(checked),
+        tail_confirmed=len(tail_confirmed),
         chunks_tail=chunks_tail,
         parents_tail=parents_tail,
+    )
+
+
+def _scaled(total: int, successes: int, trials: int) -> Estimate:
+    """Return `total` times the share of `successes` in `trials`, with its interval.
+
+    With no trial the share is unknown: 0, between 0 and 1.
+    """
+    if not trials:
+        return Estimate(0.0, 0.0, float(total))
+    low, high = wilson(successes, trials)
+    return Estimate(total * successes / trials, total * low, total * high)
+
+
+def _tail(
+    yes: int,
+    told: int,
+    confirmed: Sequence[CountedChunk],
+    checked: Sequence[CountedChunk],
+    size: int,
+) -> Estimate:
+    low_1, high_1 = wilson(yes, told)
+    share_1 = yes / told
+    if not checked:
+        return Estimate(0.0, 0.0, size * high_1)
+    low_2, high_2 = wilson(len(confirmed), len(checked))
+    share_2 = len(confirmed) / len(checked)
+    return Estimate(
+        size * share_1 * share_2, size * low_1 * low_2, size * high_1 * high_2
     )
 
 
@@ -399,14 +511,38 @@ def check_count(
         )
 
 
-def judge_count(parents_exact: int, *, settings: SupportConfig) -> Judgement:
-    """Return a counted narrative's status from its confirmed parent messages.
+def check_confirm_bound(
+    narratives: int, *, counts: CountConfig, support: SupportConfig
+) -> None:
+    """Refuse to count when System 2 may be asked more than `max_confirm_calls`.
 
-    No covering set is chosen: with at least `min_support_texts` it is
-    `selected`, with none `unsupported`, else `review` as `low_support`.
+    The bound is `confirm_sample` per narrative; without it the pairs are counted
+    once System 1 has read, by `steps.check_confirm_calls`.
+
+    Raises:
+        ConfigError: The bound is above the limit.
     """
-    if parents_exact >= settings.min_support_texts:
-        return Judgement("selected")
-    if parents_exact == 0:
+    if counts.confirm_sample is None:
+        return
+    most = narratives * counts.confirm_sample
+    if most > support.max_confirm_calls:
+        raise ConfigError(
+            f"confirming {narratives} narratives may take {most} System 2 calls "
+            f"({counts.confirm_sample} each), above support.max_confirm_calls "
+            f"({support.max_confirm_calls}); raise support.max_confirm_calls or "
+            "lower chunk_naming.confirm_sample"
+        )
+
+
+def judge_count(totals: Totals, *, settings: SupportConfig) -> Judgement:
+    """Return a counted narrative's status from its parent messages.
+
+    No covering set is chosen. With no confirmed parent it is `unsupported`;
+    with an estimate of exact parents of at least `min_support_texts` it is
+    `selected`, else `review` as `low_support`.
+    """
+    if totals.confirmed_parents == 0:
         return Judgement("unsupported")
+    if totals.parents_exact.value >= settings.min_support_texts:
+        return Judgement("selected")
     return Judgement("review", "low_support")

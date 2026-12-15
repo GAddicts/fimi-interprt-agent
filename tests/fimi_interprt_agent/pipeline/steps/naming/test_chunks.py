@@ -341,6 +341,7 @@ COUNTED = Counted(
         ("n", "k2"): _verdict("k2", "states", 0.8),
         ("n", "k3"): _verdict("k3", "states", 0.7),
     },
+    asked={("n", "k0"): True, ("n", "k1"): False, ("n", "k2"): True, ("n", "k3"): True},
     confirmed={
         ("n", "k0"): True,
         ("n", "k1"): None,
@@ -411,6 +412,7 @@ def test_a_parent_is_quoted_from_its_surest_confirmed_chunk():
             sampled=False,
             verdict="states",
             states=states,
+            asked=True,
             confirmed=confirmed,
         )
 
@@ -436,8 +438,9 @@ def test_assembling_counts_the_exact_chunks_and_estimates_the_tail():
         ("k3", 7, True),
     ]
     totals = narrative.totals
-    assert (totals.chunks_exact, totals.parents_exact, totals.estimated) == (2, 2, True)
-    # One sampled chunk of one answered confirms, from a new message: 5 of 5.
+    assert (totals.chunks_exact.value, totals.parents_exact.value) == (2, 2)
+    assert (totals.chunks_exact.estimated, totals.tail_estimated) == (False, True)
+    # The one sampled chunk states and confirms, from a new message: 5 of 5.
     assert totals.chunks_tail is not None and totals.parents_tail is not None
     assert (totals.chunks_tail.value, totals.parents_tail.value) == (5.0, 5.0)
     assert (narrative.judgement.status, narrative.merge_round) == ("selected", 2)
@@ -481,3 +484,20 @@ def test_an_unknown_message_is_in_no_cluster():
         False,
         False,
     ]
+
+
+def test_a_chunk_cleaned_of_tags_and_emoji_is_placed_by_its_pieces():
+    clean = "The council voted to close the old bridge on Monday after the flood. "
+    clean += "Repairs will take a year and cost more than the town can pay."
+    # The message holds a hashtag and an emoji the chunker dropped.
+    parent = (
+        "Intro line. " + clean[:70] + "#bridge \u26a0\ufe0f " + clean[70:] + " End."
+    )
+
+    found = chunks.locate(clean, parent, passage_chars=1000)
+
+    assert found is not None
+    assert parent[found.start : found.end].startswith(clean[:40])
+    assert parent[found.start : found.end].endswith(clean[-40:])
+    missing = "Nothing of this text is in that message at all."
+    assert chunks.locate(missing, parent, passage_chars=1000) is None

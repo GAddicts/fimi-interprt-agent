@@ -6,7 +6,12 @@ import pytest
 from nuikit.errors import ConfigError
 
 from fimi_interprt_agent.pipeline.steps.support import counting
-from fimi_interprt_agent.pipeline.steps.support.counting import CountConfig
+from fimi_interprt_agent.pipeline.steps.support.counting import (
+    CountConfig,
+    CountedChunk,
+    Estimate,
+    Totals,
+)
 from fimi_interprt_agent.pipeline.steps.support.steps import SupportConfig
 
 SETTINGS = CountConfig(exact_depth=3, tail_window=2, min_tail_share=0.5, tail_sample=2)
@@ -127,48 +132,154 @@ def test_the_wilson_interval_holds_the_share_and_stays_in_bounds():
         counting.wilson(0, 0)
 
 
-PARENTS = {"c1": "m1", "c2": "m1", "c3": "m2", "s1": "m1", "s2": "m3", "s3": "m4"}
-
-
-def test_without_a_sample_the_totals_are_the_exact_counts():
-    totals = counting.count_totals(
-        ["c1", "c2", "c3"], None, tail_chunks=50, parents=PARENTS
+def _chunk(chunk, parent, *, states, confirmed=None, asked=None, sampled=False):
+    return CountedChunk(
+        chunk=chunk,
+        parent=parent,
+        sampled=sampled,
+        states=states,
+        asked=confirmed is not None if asked is None else asked,
+        confirmed=confirmed,
     )
 
-    assert (totals.chunks_exact, totals.parents_exact, totals.estimated) == (
-        3,
-        2,
+
+def test_when_every_yes_chunk_is_confirmed_or_not_the_counts_are_outright():
+    reads = [
+        _chunk("c1", "m1", states=True, confirmed=True),
+        _chunk("c2", "m1", states=True, confirmed=False),
+        _chunk("c3", "m2", states=True, confirmed=True),
+        _chunk("c4", "m3", states=False),
+    ]
+
+    totals = counting.count_totals(reads, tail_chunks=50)
+
+    assert (totals.yes_chunks, totals.yes_parents) == (3, 2)
+    assert totals.chunks_exact == Estimate.counted(2)
+    assert totals.parents_exact == Estimate.counted(2)
+    assert (totals.estimated, totals.chunks_tail, totals.parents_total) == (
         False,
-    )
-    assert (totals.chunks_total, totals.parents_total) == (3, 2)
-    assert totals.chunks_tail is None
-
-
-def test_the_tail_estimate_scales_the_confirmed_share_and_its_new_parents():
-    sample = {"s1": True, "s2": True, "s3": False, "s4": None}
-    totals = counting.count_totals(
-        ["c1", "c3"], sample, tail_chunks=300, parents=PARENTS | {"s4": "m9"}
+        None,
+        2,
     )
 
-    # Two of three answered confirm: 200 of 300; one of their two parents is new.
-    assert (totals.tail_answered, totals.tail_confirmed) == (3, 2)
-    assert totals.chunks_tail is not None and totals.parents_tail is not None
-    assert totals.chunks_tail.value == pytest.approx(200)
+
+def test_a_confirmation_sample_scales_the_yes_chunks_and_yes_parents():
+    # Ten yes chunks, two per message; System 2 read four of them.
+    asked = {"c0": True, "c1": False, "c2": True, "c4": False}
+    reads = [
+        _chunk(
+            f"c{i}", f"p{i // 2}", states=True, confirmed=asked.get(f"c{i}"), asked=None
+        )
+        for i in range(10)
+    ]
+
+    totals = counting.count_totals(reads, tail_chunks=0)
+
+    # Two of four chunks confirm: 5 of 10. Of the parents read, p0, p1 and p2,
+    # p0 and p1 have a confirmed chunk: 2/3 of the 5 yes parents.
+    low, high = counting.wilson(2, 4)
+    assert (totals.chunks_exact.value, totals.chunks_exact.low) == (5.0, 10 * low)
+    assert totals.chunks_exact.high == pytest.approx(10 * high)
     low, high = counting.wilson(2, 3)
-    assert (totals.chunks_tail.low, totals.chunks_tail.high) == pytest.approx(
-        (low * 300, high * 300)
+    assert totals.parents_exact.value == pytest.approx(5 * 2 / 3)
+    assert (totals.parents_exact.low, totals.parents_exact.high) == pytest.approx(
+        (5 * low, 5 * high)
     )
+    assert (totals.confirmed_parents, totals.estimated) == (2, True)
+
+
+def test_the_tail_scales_system_ones_yes_share_by_the_confirmed_share():
+    reads = [
+        _chunk("c1", "m1", states=True, confirmed=True),
+        _chunk("s1", "m9", states=True, confirmed=True, sampled=True),
+        _chunk("s2", "m1", states=True, confirmed=False, sampled=True),
+        _chunk("s3", "m2", states=False, sampled=True),
+        _chunk("s4", "m3", states=None, sampled=True),
+    ]
+
+    totals = counting.count_totals(reads, tail_chunks=300)
+
+    # System 1: two of three answered say yes; System 2 confirms one of two.
+    assert (totals.tail_answered, totals.tail_yes, totals.tail_confirmed) == (3, 2, 1)
+    assert totals.chunks_tail is not None and totals.parents_tail is not None
+    assert totals.chunks_tail.value == pytest.approx(300 * 2 / 3 * 1 / 2)
+    (low_1, high_1), (low_2, high_2) = counting.wilson(2, 3), counting.wilson(1, 2)
+    assert (totals.chunks_tail.low, totals.chunks_tail.high) == pytest.approx(
+        (300 * low_1 * low_2, 300 * high_1 * high_2)
+    )
+    # The confirmed tail chunk's message m9 is new: one per confirmed chunk.
     assert totals.parents_tail.value == pytest.approx(100)
-    assert totals.parents_tail.high == pytest.approx(high * 150)
-    assert totals.parents_total == pytest.approx(2 + 100)
+    assert totals.parents_total == pytest.approx(1 + 100)
 
 
-def test_a_sample_with_no_confirmed_chunk_estimates_no_parents():
-    totals = counting.count_totals([], {"s1": False}, tail_chunks=10, parents=PARENTS)
+def test_a_tail_sample_with_no_yes_chunk_estimates_none_but_bounds_it():
+    totals = counting.count_totals(
+        [_chunk("s1", "m1", states=False, sampled=True)], tail_chunks=10
+    )
 
     assert totals.chunks_tail is not None and totals.parents_tail is not None
     assert (totals.chunks_tail.value, totals.parents_tail.value) == (0.0, 0.0)
     assert totals.chunks_tail.high > 0
+
+
+SAMPLED = CountConfig(confirm_sample=30)
+FIFTY = [f"e{i:02}" for i in range(40)], [f"t{i}" for i in range(10)]
+
+
+def test_every_yes_family_is_confirmed_without_a_sample_size_or_below_it():
+    exact, tail = FIFTY
+    rng = np.random.default_rng(0)
+
+    unbounded = counting.draw_confirmations(
+        exact, tail, settings=CountConfig(confirm_sample=None), rng=rng
+    )
+    few = counting.draw_confirmations(exact[:5], tail[:5], settings=SAMPLED, rng=rng)
+
+    assert unbounded == (exact, tail)
+    assert few == (exact[:5], tail[:5])
+
+
+def test_the_confirmation_sample_splits_in_proportion_and_repeats_with_its_seed():
+    exact, tail = FIFTY
+
+    first = counting.draw_confirmations(
+        exact, tail, settings=SAMPLED, rng=np.random.default_rng(3)
+    )
+    again = counting.draw_confirmations(
+        exact, tail, settings=SAMPLED, rng=np.random.default_rng(3)
+    )
+
+    assert (len(first[0]), len(first[1])) == (24, 6)
+    assert first == again
+    assert first[0] == sorted(first[0]) and set(first[0]) <= set(exact)
+
+
+def test_each_part_with_a_yes_family_gets_at_least_one_confirmation():
+    exact, tail = [f"e{i:02}" for i in range(59)], ["t0"]
+
+    from_exact, from_tail = counting.draw_confirmations(
+        exact, tail, settings=SAMPLED, rng=np.random.default_rng(0)
+    )
+    only_tail = counting.draw_confirmations(
+        [],
+        [f"t{i:02}" for i in range(40)],
+        settings=SAMPLED,
+        rng=np.random.default_rng(0),
+    )
+
+    assert (len(from_exact), from_tail) == (29, ["t0"])
+    assert (len(only_tail[0]), len(only_tail[1])) == (0, 30)
+
+
+def test_more_confirmations_than_the_limit_may_take_are_refused():
+    support = SupportConfig(max_confirm_calls=60)
+
+    counting.check_confirm_bound(2, counts=SAMPLED, support=support)
+    counting.check_confirm_bound(
+        5, counts=CountConfig(confirm_sample=None), support=support
+    )
+    with pytest.raises(ConfigError, match=r"chunk_naming\.confirm_sample"):
+        counting.check_confirm_bound(3, counts=SAMPLED, support=support)
 
 
 def test_counting_beyond_the_decisions_limit_is_refused():
@@ -179,13 +290,41 @@ def test_counting_beyond_the_decisions_limit_is_refused():
         counting.check_count(50, 4, spent=11, counts=counts, support=support)
 
 
-def test_a_counted_narrative_is_selected_from_enough_confirmed_parents():
+def _totals(parents_exact, confirmed_parents):
+    return Totals(
+        yes_chunks=10,
+        yes_parents=5,
+        confirmed_chunks=confirmed_parents,
+        confirmed_parents=confirmed_parents,
+        chunks_exact=Estimate(parents_exact, 0.0, 10.0),
+        parents_exact=Estimate(parents_exact, 0.0, 5.0),
+        tail_chunks=0,
+        tail_answered=0,
+        tail_yes=0,
+        tail_confirm_answered=0,
+        tail_confirmed=0,
+        chunks_tail=None,
+        parents_tail=None,
+    )
+
+
+def test_a_counted_narrative_is_selected_from_its_parents_estimate():
     settings = SupportConfig(min_support_texts=3)
 
-    assert counting.judge_count(3, settings=settings).status == "selected"
-    assert counting.judge_count(0, settings=settings).status == "unsupported"
-    review = counting.judge_count(2, settings=settings)
+    # One confirmed parent read in a sample can stand for 3.3 parents.
+    assert counting.judge_count(_totals(3.3, 1), settings=settings).status == (
+        "selected"
+    )
+    review = counting.judge_count(_totals(2.0, 2), settings=settings)
     assert (review.status, review.reason) == ("review", "low_support")
+
+
+def test_a_narrative_with_no_confirmed_parent_is_unsupported_whatever_its_estimate():
+    settings = SupportConfig(min_support_texts=3)
+
+    assert counting.judge_count(_totals(4.0, 0), settings=settings).status == (
+        "unsupported"
+    )
 
 
 def test_a_tail_window_deeper_than_the_depth_is_refused():
@@ -210,18 +349,3 @@ def test_a_topic_pool_holds_the_rows_of_the_chunks_whose_message_is_on_it():
         2,
     ]
     assert counting.pool_of(pools, {"sports"}).tolist() == []
-
-
-@pytest.mark.parametrize(
-    ("verdict", "confirmed", "value"),
-    [
-        (None, None, None),
-        ("unrelated", None, False),
-        ("disputes", None, False),
-        ("states", True, True),
-        ("states", False, False),
-        ("states", None, None),
-    ],
-)
-def test_a_sampled_chunk_counts_from_both_systems_answers(verdict, confirmed, value):
-    assert counting.sample_value(verdict, confirmed=confirmed) is value

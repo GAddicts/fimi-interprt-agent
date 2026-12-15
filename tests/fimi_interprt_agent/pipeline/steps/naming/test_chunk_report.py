@@ -64,6 +64,7 @@ def test_the_chunk_tables_hold_one_row_per_cluster_candidate_pair_and_read(tmp_p
                 sampled=False,
                 verdict="states",
                 states=0.9,
+                asked=True,
                 confirmed=True,
             )
         ],
@@ -89,6 +90,7 @@ def test_the_chunk_tables_hold_one_row_per_cluster_candidate_pair_and_read(tmp_p
             "sampled": False,
             "system_one": "states",
             "states": 0.9,
+            "confirm_asked": True,
             "confirmed": True,
         }
     ]
@@ -96,11 +98,16 @@ def test_the_chunk_tables_hold_one_row_per_cluster_candidate_pair_and_read(tmp_p
 
 def test_the_narratives_and_their_support_read_back_as_a_naming_runs(tmp_path):
     totals = Totals(
-        chunks_exact=2,
-        parents_exact=1,
-        estimated=True,
+        yes_chunks=4,
+        yes_parents=2,
+        confirmed_chunks=2,
+        confirmed_parents=1,
+        chunks_exact=Estimate(3.0, 1.0, 4.0),
+        parents_exact=Estimate.counted(1),
         tail_chunks=10,
         tail_answered=4,
+        tail_yes=2,
+        tail_confirm_answered=2,
         tail_confirmed=1,
         chunks_tail=Estimate(2.5, 0.5, 8.0),
         parents_tail=Estimate(2.5, 0.5, 8.0),
@@ -140,6 +147,7 @@ def test_the_narratives_and_their_support_read_back_as_a_naming_runs(tmp_path):
 
     (row,) = pq.read_table(tmp_path / "narratives.parquet").to_pylist()
     assert (row["families"], row["parents_exact"], row["estimated"]) == (1, 1, True)
+    assert (row["chunks_exact_low"], row["exact_estimated"]) == (1.0, True)
     assert (row["chunks_tail_low"], row["parents_total"]) == (0.5, 3.5)
     assert (row["cluster_ids"], row["read_depth"]) == (["k1", "k2"], 250)
     supporters = evidence_report.read_supporters(tmp_path, {"m1": "Text of m1."})

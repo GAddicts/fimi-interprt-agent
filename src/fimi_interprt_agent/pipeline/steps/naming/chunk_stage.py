@@ -371,6 +371,7 @@ def _count(
     counting.check_count(
         exact_passages, len(narratives), spent=spent, counts=counts, support=support
     )
+    counting.check_confirm_bound(len(narratives), counts=counts, support=support)
     log.info(
         "chunk_count_started",
         narratives=len(narratives),
@@ -421,8 +422,14 @@ def _count(
         )
         read += more
         verdicts |= {(a.narrative_id, a.representative_id): a for a in more}
-    to_confirm = support_steps.pairs_to_confirm(
-        read, {n.id: n.sentence for n in narratives}
+    to_confirm = _to_confirm(
+        shortlists,
+        samples,
+        verdicts=verdicts,
+        rep_of=rep_of,
+        narratives=narratives,
+        inputs=inputs,
+        settings=settings,
     )
     support_steps.check_confirm_calls(len(to_confirm), settings=support)
     log.info("chunk_confirm_started", pairs=len(to_confirm), tails_sampled=len(samples))
@@ -441,6 +448,7 @@ def _count(
         confirmed[(rep, chunk)] = None if found is None else found.confirmed
     return Counted(
         verdicts={(rep, c): verdicts[(rep, rep_of[c])] for rep, c in pairs},
+        asked={(rep, c): (rep, rep_of[c]) in by_pair for rep, c in pairs},
         confirmed=confirmed,
         shortlists=shortlists,
         samples=samples,
@@ -449,6 +457,48 @@ def _count(
         decisions=sum(a.decisions for a in read),
         elapsed_s=time.perf_counter() - start_s,
     )
+
+
+def _to_confirm(
+    shortlists: Mapping[str, Shortlist],
+    samples: Mapping[str, Sequence[tuple[int, int]]],
+    *,
+    verdicts: Mapping[tuple[str, str], support_steps.Assignment],
+    rep_of: Mapping[str, str],
+    narratives: Sequence[Candidate],
+    inputs: ChunkInputs,
+    settings: _Settings,
+) -> list[support_steps.Pair]:
+    """Return the pairs System 2 confirms: per narrative, a sample of its yes families.
+
+    `counting.draw_confirmations` draws them from the families System 1 says
+    state it, in the exact set and in the tail sample, with a generator of the
+    seed and the narrative's id.
+    """
+    ids = inputs.chunks.index.ids
+    sentences = {n.id: n.sentence for n in narratives}
+
+    def yes(rep: str, rows: Sequence[int]) -> list[str]:
+        families = dict.fromkeys(rep_of[ids[row]] for row in rows)
+        return [f for f in families if verdicts[(rep, f)].supports]
+
+    drawn: list[support_steps.Assignment] = []
+    for rep, found in shortlists.items():
+        exact = yes(rep, found.exact)
+        in_exact = set(exact)
+        tail = [
+            f
+            for f in yes(rep, [row for row, _ in samples.get(rep, ())])
+            if f not in in_exact
+        ]
+        from_exact, from_tail = counting.draw_confirmations(
+            exact,
+            tail,
+            settings=settings.chunk_naming,
+            rng=sets.cluster_rng(settings.seed, f"{rep}/confirm"),
+        )
+        drawn += [verdicts[(rep, f)] for f in (*from_exact, *from_tail)]
+    return support_steps.pairs_to_confirm(drawn, sentences)
 
 
 def _stating(
