@@ -524,7 +524,8 @@ class ChunkNarrative:
     """A merged narrative: its representative candidate, its group and its counts.
 
     `id`, `sentence`, `list`, `scope` and `cluster_id` are the representative's;
-    `cluster_ids` and `topics` those of every member. `totals` counts its
+    `cluster_ids` and `topics` those of every member. `read_depth` counts the
+    ranks of its pool System 1 read before it stopped. `totals` counts its
     confirmed chunks and parent messages; `unclustered`, `clusters`, `sources`
     and `earliest` describe those messages as message figures do, each message
     its own family; `disputing` counts the exact chunks System 1 says dispute
@@ -540,6 +541,7 @@ class ChunkNarrative:
     topics: tuple[str, ...]
     candidates: int
     merge_round: int
+    read_depth: int
     kind: KindAnswer
     judgement: Judgement
     totals: Totals
@@ -705,7 +707,7 @@ def assemble(
                 group,
                 by_id=by_id,
                 kind=kinds[rep],
-                counts=(totals, merged.merged_in[rep]),
+                counts=(totals, merged.merged_in[rep], found.depth),
                 exact=exact,
                 inputs=inputs,
                 best=best,
@@ -753,14 +755,17 @@ def _narrative(
     *,
     by_id: Mapping[str, ChunkCandidate],
     kind: KindAnswer,
-    counts: tuple[Totals, int],
+    counts: tuple[Totals, int, int],
     exact: Sequence[ChunkRead],
     inputs: ChunkInputs,
     best: Mapping[str, ChunkRead],
     support: SupportConfig,
 ) -> ChunkNarrative:
-    """Return a merged narrative; `counts` are its totals and its last merge round."""
-    totals, merge_round = counts
+    """Return a merged narrative.
+
+    `counts` are its totals, its last merge round and the ranks it read.
+    """
+    totals, merge_round, read_depth = counts
     info = inputs.info
     known = [info[p] for p in best if p in info]
     sources = {i.source for i in known if i.source is not None}
@@ -776,6 +781,7 @@ def _narrative(
         topics=tuple(sorted({by_id[m].topic for m in group})),
         candidates=len(group),
         merge_round=merge_round,
+        read_depth=read_depth,
         kind=kind,
         judgement=counting.judge_count(totals.parents_exact, settings=support),
         totals=totals,

@@ -405,6 +405,7 @@ def _write_chunks(folder):
 CHUNKED = [
     "chunk_naming.enabled=true",
     "chunk_naming.exact_depth=4",
+    "chunk_naming.exact_step=2",
     "chunk_naming.tail_window=2",
     "chunk_naming.tail_sample=2",
 ]
@@ -431,6 +432,8 @@ def test_chunk_naming_merges_counts_and_quotes_the_parent_messages(
     (narrative,) = pq.read_table(run_dir / "narratives.parquet").to_pylist()
     assert narrative["cluster_ids"] == ["k1", "k2", "k3"]
     assert (narrative["candidates"], narrative["merge_round"]) == (3, 1)
+    # Every chunk states it, so it reads both steps to the depth, then the tail.
+    assert narrative["read_depth"] == 4
     pairs = pq.read_table(run_dir / "chunk_merge_pairs.parquet").to_pylist()
     assert pairs and not any(p["asked"] for p in pairs)
     # System 1 and System 2 say every chunk states it: all 14 messages count.

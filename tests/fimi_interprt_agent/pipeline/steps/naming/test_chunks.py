@@ -326,9 +326,10 @@ CHUNK_TEXTS = {
     "k3": "Tail chunk.",
 }
 EXACT = Shortlist(
-    exact=(0, 1, 2),
+    top=(0, 1, 2),
+    own=(),
+    depth=3,
     ranks={0: 0, 1: 1, 2: 2},
-    window=(),
     tail=np.empty(0, dtype=np.intp),
     tail_ranks=np.empty(0, dtype=np.intp),
     tail_size=5,
@@ -440,6 +441,7 @@ def test_assembling_counts_the_exact_chunks_and_estimates_the_tail():
     assert totals.chunks_tail is not None and totals.parents_tail is not None
     assert (totals.chunks_tail.value, totals.parents_tail.value) == (5.0, 5.0)
     assert (narrative.judgement.status, narrative.merge_round) == ("selected", 2)
+    assert narrative.read_depth == 3
     assert (narrative.cluster_ids, narrative.topics, narrative.candidates) == (
         ("c", "d"),
         ("prices", "weather"),

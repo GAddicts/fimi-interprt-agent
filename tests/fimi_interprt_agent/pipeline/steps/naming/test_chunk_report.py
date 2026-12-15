@@ -115,6 +115,7 @@ def test_the_narratives_and_their_support_read_back_as_a_naming_runs(tmp_path):
         topics=("prices",),
         candidates=2,
         merge_round=1,
+        read_depth=250,
         kind=KindAnswer("framing", 0.9),
         judgement=Judgement("review", "low_support"),
         totals=totals,
@@ -140,7 +141,7 @@ def test_the_narratives_and_their_support_read_back_as_a_naming_runs(tmp_path):
     (row,) = pq.read_table(tmp_path / "narratives.parquet").to_pylist()
     assert (row["families"], row["parents_exact"], row["estimated"]) == (1, 1, True)
     assert (row["chunks_tail_low"], row["parents_total"]) == (0.5, 3.5)
-    assert row["cluster_ids"] == ["k1", "k2"]
+    assert (row["cluster_ids"], row["read_depth"]) == (["k1", "k2"], 250)
     supporters = evidence_report.read_supporters(tmp_path, {"m1": "Text of m1."})
     assert [(s.representative_id, s.passage_end) for s in supporters["k1-n1"]] == [
         ("m1", 4)

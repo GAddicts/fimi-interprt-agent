@@ -1,8 +1,9 @@
 """Counting a narrative's chunks: shortlist by similarity, tail sample and estimates.
 
 System 1 reads a narrative's own clusters' chunks and the most similar chunks of its
-topics exactly; when it still finds enough near the end of that depth, a random
-sample of the chunks beyond estimates how many more state the narrative.
+topics exactly, a step of ranks at a time, while it still finds enough in the last
+ranks read; one read to the full depth that still finds enough there has a random
+sample of the chunks beyond estimate how many more state it.
 """
 
 import math
@@ -32,31 +33,41 @@ class CountConfig(Schema):
 
     exact_depth: PositiveInt = Field(
         default=1500,
-        description="System 1 reads this many chunks of a narrative's topics, the "
-        "most similar to its sentence, and every chunk of its own clusters",
+        description="System 1 reads at most this many chunks of a narrative's "
+        "topics, the most similar to its sentence, and every chunk of its own "
+        "clusters",
+    )
+    exact_step: PositiveInt = Field(
+        default=250,
+        description="those chunks are read this many ranks at a time; a narrative "
+        "goes on to the next step only while its last tail_window ranks read pass "
+        "min_tail_share",
     )
     tail_window: PositiveInt = Field(
         default=250,
-        description="the last ranks of exact_depth whose share of chunks System 1 "
-        "says state decides whether the rest is sampled",
+        description="the last ranks read whose share of chunks System 1 says state "
+        "decides whether the next step, and past exact_depth the sample, is read",
     )
     min_tail_share: float = Field(
         default=0.05,
         ge=0,
         le=1,
-        description="from this share in tail_window, a random sample of the chunks "
-        "beyond exact_depth estimates how many state it",
+        description="from this share in tail_window, the next step is read, and a "
+        "random sample of the chunks beyond exact_depth estimates how many state it",
     )
     tail_sample: PositiveInt = Field(default=1000, description="chunks in that sample")
 
     @model_validator(mode="after")
-    def _window_within_depth(self) -> Self:
-        if self.tail_window > self.exact_depth:
-            raise ValueError(
-                f"tail_window {self.tail_window} is above exact_depth "
-                f"{self.exact_depth}; lower chunk_naming.tail_window or raise "
-                "chunk_naming.exact_depth"
-            )
+    def _window_within_step(self) -> Self:
+        for name, value in (
+            ("exact_step", self.exact_step),
+            ("exact_depth", self.exact_depth),
+        ):
+            if self.tail_window > value:
+                raise ValueError(
+                    f"tail_window {self.tail_window} is above {name} {value}; "
+                    f"lower chunk_naming.tail_window or raise chunk_naming.{name}"
+                )
         return self
 
 
@@ -86,23 +97,34 @@ def pool_of(
 
 @frozen(eq=False)
 class Shortlist:
-    """The chunks System 1 reads exactly for one narrative and those beyond.
+    """The chunks System 1 reads exactly for one narrative, step by step, and beyond.
 
-    Chunks are rows of the chunk index. `exact` holds the first `exact_depth` of
-    the narrative's pool by similarity, then its own clusters' chunks not among
-    them; `ranks` gives each its rank in the pool from 0, an own-cluster chunk
-    outside the pool none. `tail` holds the rest of the pool outside its own
-    clusters, by rank, and `tail_ranks` their ranks; `window` the chunks of the
-    last `tail_window` ranks of the depth, empty when the pool is no deeper.
-    `tail_size` counts the tail, and stays when `slim` drops it.
+    Chunks are rows of the chunk index. `top` holds the first `exact_depth` of the
+    narrative's pool by similarity and `own` its own clusters' chunks, read from
+    the first step whatever their rank; `depth` counts the ranks of `top` read so
+    far. `ranks` gives each chunk of `top` and `own` its rank in the pool from 0,
+    an own-cluster chunk outside the pool none. `tail` holds the pool beyond
+    `exact_depth` outside its own clusters, by rank, and `tail_ranks` their
+    ranks; `tail_size` counts them, and stays when `slim` drops the tail.
     """
 
-    exact: tuple[int, ...]
+    top: tuple[int, ...]
+    own: tuple[int, ...]
+    depth: int
     ranks: Mapping[int, int]
-    window: tuple[int, ...]
     tail: NDArray[np.intp]
     tail_ranks: NDArray[np.intp]
     tail_size: int
+
+    @property
+    def exact(self) -> tuple[int, ...]:
+        """Return the chunks read so far: the ranks of `top` read, then `own`."""
+        return tuple(dict.fromkeys([*self.top[: self.depth], *self.own]))
+
+    @property
+    def deepest(self) -> tuple[int, ...]:
+        """Return the chunks read if every step is taken, for the guard."""
+        return tuple(dict.fromkeys([*self.top, *self.own]))
 
     def slim(self) -> Shortlist:
         """Return this shortlist without its tail's rows, which a large pool fills."""
@@ -117,11 +139,11 @@ def shortlist(
     *,
     settings: CountConfig,
 ) -> Shortlist:
-    """Return the exact set and the tail of a narrative's `pool` of chunk rows.
+    """Return a narrative's shortlist of its `pool` of chunk rows, its first step read.
 
     `scores` are the pool's cosine similarities to the narrative's sentence, in
     the order of `pool`; ties keep that order. `own` holds the rows of its own
-    clusters' chunks, read whatever their rank.
+    clusters' chunks. The first step reads the first `exact_step` ranks and `own`.
     """
     order = np.argsort(-np.asarray(scores), kind="stable")
     ranked = np.asarray(pool, dtype=np.intp)[order]
@@ -132,15 +154,51 @@ def shortlist(
     ranks = {row: rank for rank, row in enumerate(top)}
     ranks |= {int(ranked[i]): int(i) for i in np.flatnonzero(in_own)}
     outside = np.flatnonzero(~in_own[depth:]) + depth
-    window = ranked[max(depth - settings.tail_window, 0) : depth]
     return Shortlist(
-        exact=tuple(dict.fromkeys([*top, *own_rows.tolist()])),
+        top=tuple(top),
+        own=tuple(own_rows.tolist()),
+        depth=min(settings.exact_step, len(top)),
         ranks=ranks,
-        window=tuple(window.tolist()) if len(ranked) > depth else (),
         tail=ranked[outside],
         tail_ranks=outside,
         tail_size=len(outside),
     )
+
+
+def window(found: Shortlist, *, settings: CountConfig) -> tuple[int, ...]:
+    """Return the chunks of the last `tail_window` ranks read."""
+    return found.top[max(found.depth - settings.tail_window, 0) : found.depth]
+
+
+def _passes(found: Shortlist, stating: Collection[int], settings: CountConfig) -> bool:
+    last = window(found, settings=settings)
+    if not last:
+        return False
+    return sum(c in stating for c in last) / len(last) >= settings.min_tail_share
+
+
+def continues(
+    found: Shortlist, stating: Collection[int], *, settings: CountConfig
+) -> bool:
+    """Tell whether a narrative reads its next step of ranks.
+
+    It does while ranks of `top` are left and at least `min_tail_share` of the
+    window's chunks are in `stating`, the rows System 1 says state it.
+    """
+    return found.depth < len(found.top) and _passes(found, stating, settings)
+
+
+def advance(
+    found: Shortlist, *, settings: CountConfig
+) -> tuple[Shortlist, tuple[int, ...]]:
+    """Return the shortlist one step deeper, and the rows that step reads anew.
+
+    Own-cluster chunks among them were read in the first step and are left out.
+    """
+    stop = min(found.depth + settings.exact_step, len(found.top))
+    own = set(found.own)
+    new = tuple(r for r in found.top[found.depth : stop] if r not in own)
+    return evolve(found, depth=stop), new
 
 
 def samples_tail(
@@ -148,14 +206,12 @@ def samples_tail(
 ) -> bool:
     """Tell whether the chunks beyond the depth are sampled.
 
-    They are when the tail is not empty and at least `min_tail_share` of the
-    window's chunks are in `stating`, the rows System 1 says state the
-    narrative. A pool no deeper than `exact_depth` has no window and no tail.
+    Only a narrative read to `exact_depth` whose tail is not empty and whose
+    window still passes `min_tail_share` is; one that stopped earlier, or whose
+    pool is no deeper, is not.
     """
-    if not found.tail_size or not found.window:
-        return False
-    hits = sum(c in stating for c in found.window)
-    return hits / len(found.window) >= settings.min_tail_share
+    reached = found.depth >= settings.exact_depth
+    return reached and found.tail_size > 0 and _passes(found, stating, settings)
 
 
 def draw_tail(
@@ -309,8 +365,9 @@ def bound_decisions(
 ) -> int:
     """Return the most System 1 decisions counting may take.
 
-    `exact_passages` sums the passages of every exact (narrative, family) pair;
-    each of the `narratives` may then sample `tail_sample` chunks of one passage.
+    `exact_passages` sums the passages of every (narrative, family) pair read if
+    every narrative takes every step; each of the `narratives` may then sample
+    `tail_sample` chunks of one passage.
     """
     return exact_passages + narratives * settings.tail_sample
 

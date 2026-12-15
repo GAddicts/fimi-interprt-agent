@@ -34,7 +34,7 @@ from fimi_interprt_agent.pipeline.steps.sampling import families, passages, sets
 from fimi_interprt_agent.pipeline.steps.support import counting
 from fimi_interprt_agent.pipeline.steps.support import loop as support_loop
 from fimi_interprt_agent.pipeline.steps.support import steps as support_steps
-from fimi_interprt_agent.pipeline.steps.support.counting import Shortlist
+from fimi_interprt_agent.pipeline.steps.support.counting import CountConfig, Shortlist
 from fimi_interprt_agent.pipeline.steps.support.steps import (
     Candidate,
     ConfirmSummary,
@@ -353,20 +353,20 @@ def _count(
         Candidate(rep, by_id[rep].sentence, by_id[rep].topic) for rep in merged.groups
     ]
     shortlists = {rep: listing(rep).slim() for rep in merged.groups}
-    exact_pairs = list(
+    deepest = list(
         dict.fromkeys(
             (rep, rep_of[index.ids[row]])
             for rep, found in shortlists.items()
-            for row in found.exact
+            for row in found.deepest
         )
     )
     split = {
         fam: len(
             passages.split(inputs.chunk_texts[fam], passage_chars=support.passage_chars)
         )
-        for fam in {fam for _, fam in exact_pairs}
+        for fam in {fam for _, fam in deepest}
     }
-    exact_passages = sum(split[fam] for _, fam in exact_pairs)
+    exact_passages = sum(split[fam] for _, fam in deepest)
     at_most = counting.bound_decisions(exact_passages, len(narratives), settings=counts)
     counting.check_count(
         exact_passages, len(narratives), spent=spent, counts=counts, support=support
@@ -374,26 +374,31 @@ def _count(
     log.info(
         "chunk_count_started",
         narratives=len(narratives),
-        exact_pairs=len(exact_pairs),
+        exact_pairs_at_most=len(deepest),
         at_most=at_most,
     )
-    read = _read_pairs(
-        exact_pairs,
-        narratives,
+    read, verdicts = _read_steps(
+        shortlists,
+        rep_of=rep_of,
+        narratives=narratives,
         inputs=inputs,
         models=models,
         settings=settings,
-        which="exact",
     )
-    verdicts = {(a.narrative_id, a.representative_id): a for a in read}
+
+    def stating(rep: str) -> set[int]:
+        return _stating(
+            rep,
+            shortlists[rep],
+            verdicts=verdicts,
+            rep_of=rep_of,
+            ids=index.ids,
+            counts=counts,
+        )
+
     samples: dict[str, list[tuple[int, int]]] = {}
     for rep, found in shortlists.items():
-        stating = {
-            row
-            for row in found.window
-            if verdicts[(rep, rep_of[index.ids[row]])].supports
-        }
-        if counting.samples_tail(found, stating, settings=counts):
+        if counting.samples_tail(found, stating(rep), settings=counts):
             samples[rep] = counting.draw_tail(
                 listing(rep), settings=counts, rng=sets.cluster_rng(settings.seed, rep)
             )
@@ -444,6 +449,91 @@ def _count(
         decisions=sum(a.decisions for a in read),
         elapsed_s=time.perf_counter() - start_s,
     )
+
+
+def _stating(
+    rep: str,
+    found: Shortlist,
+    *,
+    verdicts: Mapping[tuple[str, str], support_steps.Assignment],
+    rep_of: Mapping[str, str],
+    ids: Sequence[str],
+    counts: CountConfig,
+) -> set[int]:
+    """Return the rows of a narrative's window that System 1 says state it."""
+    return {
+        row
+        for row in counting.window(found, settings=counts)
+        if verdicts[(rep, rep_of[ids[row]])].supports
+    }
+
+
+def _read_steps(
+    shortlists: dict[str, Shortlist],
+    *,
+    rep_of: Mapping[str, str],
+    narratives: Sequence[Candidate],
+    inputs: ChunkInputs,
+    models: ChunkModels,
+    settings: _Settings,
+) -> tuple[
+    list[support_steps.Assignment],
+    dict[tuple[str, str], support_steps.Assignment],
+]:
+    """Read every narrative's exact chunks a step at a time; return System 1's verdicts.
+
+    Each step is one batch over the narratives still going, so calls stay at
+    full concurrency; a narrative goes on while `counting.continues` says so.
+    `shortlists` are updated to the depth each narrative read.
+    """
+    ids, counts = inputs.chunks.index.ids, settings.chunk_naming
+    read: list[support_steps.Assignment] = []
+    verdicts: dict[tuple[str, str], support_steps.Assignment] = {}
+    rows = {rep: found.exact for rep, found in shortlists.items()}
+    step = 1
+    while rows:
+        pairs = list(
+            dict.fromkeys(
+                (rep, rep_of[ids[row]])
+                for rep, found in rows.items()
+                for row in found
+                if (rep, rep_of[ids[row]]) not in verdicts
+            )
+        )
+        log.info("chunk_count_step", step=step, narratives=len(rows), pairs=len(pairs))
+        more = _read_pairs(
+            pairs,
+            narratives,
+            inputs=inputs,
+            models=models,
+            settings=settings,
+            which="exact",
+        )
+        read += more
+        verdicts |= {(a.narrative_id, a.representative_id): a for a in more}
+        going = [
+            rep
+            for rep in rows
+            if counting.continues(
+                shortlists[rep],
+                _stating(
+                    rep,
+                    shortlists[rep],
+                    verdicts=verdicts,
+                    rep_of=rep_of,
+                    ids=ids,
+                    counts=counts,
+                ),
+                settings=counts,
+            )
+        ]
+        rows = {}
+        for rep in going:
+            shortlists[rep], rows[rep] = counting.advance(
+                shortlists[rep], settings=counts
+            )
+        step += 1
+    return read, verdicts
 
 
 def _read_pairs(

@@ -261,12 +261,16 @@ same as. The other members of a joining group are each judged against the leader
 stay, under the one with the most parents, and are judged against it in turn, so every member was judged the same as
 its own representative. `chunk_loop.py`'s `PairJudge` is that judge: System 1's `states` question asked both ways,
 the pair the same when both reach `merge_threshold`. `support/counting.py` decides the count: `topic_pools` and
-`pool_of` give a narrative's pool (the chunks of its topics), `shortlist` ranks it by similarity and keeps the first
-`exact_depth` and the own clusters' chunks as the exact set, `samples_tail` reads the share System 1 says states in
-the last `tail_window`, `draw_tail` samples beyond with the narrative's generator (`sets.cluster_rng` of the seed and
-its id), and `count_totals` turns confirmations (`sample_value`) into the exact counts and the tail's estimates with
-`wilson`. A shortlist drops its tail's rows once read (`slim`), so a large pool is held for one narrative at a time;
-a sampled one is ranked again. Chunks with equal texts are one family, read and confirmed once.
+`pool_of` give a narrative's pool (the chunks of its topics), `shortlist` ranks it by similarity, keeps the first
+`exact_depth` of it and the own clusters' chunks, and reads the first `exact_step` ranks and those chunks;
+`continues` says whether the share System 1 says states in the last `tail_window` ranks read lets it go on, and
+`advance` reads the next step. `chunk_stage.py`'s `_read_steps` runs each step as one batch over every narrative still
+going, so the calls stay at full concurrency, and the guard counts every narrative read to `exact_depth`.
+`samples_tail` passes only a narrative read to `exact_depth` whose window still passes; `draw_tail` samples beyond
+with the narrative's generator (`sets.cluster_rng` of the seed and its id), and `count_totals` turns confirmations
+(`sample_value`) into the exact counts and the tail's estimates with `wilson`. A shortlist drops its tail's rows once
+read (`slim`), so a large pool is held for one narrative at a time; a sampled one is ranked again. Chunks with equal
+texts are one family, read and confirmed once.
 
 ## Import layers
 

@@ -20,7 +20,7 @@ def test_the_exact_set_is_the_top_of_the_pool_and_the_own_clusters():
     # 13 and 15 tie at 0.7 and keep the pool's order.
     assert found.exact == (11, 13, 15, 14, 99)
     assert dict(found.ranks) == {11: 0, 13: 1, 15: 2, 14: 4}
-    assert found.window == (13, 15)
+    assert counting.window(found, settings=SETTINGS) == (13, 15)
     assert (found.tail.tolist(), found.tail_ranks.tolist(), found.tail_size) == (
         [12, 10],
         [3, 5],
@@ -28,10 +28,10 @@ def test_the_exact_set_is_the_top_of_the_pool_and_the_own_clusters():
     )
 
 
-def test_a_pool_no_deeper_than_the_depth_has_no_window_and_no_tail():
+def test_a_pool_no_deeper_than_the_depth_has_no_tail():
     found = counting.shortlist(POOL[:3], SCORES[:3], [], settings=SETTINGS)
 
-    assert (found.window, found.tail_size) == ((), 0)
+    assert found.tail_size == 0
     assert not counting.samples_tail(found, {11, 12, 10}, settings=SETTINGS)
 
 
@@ -41,6 +41,62 @@ def test_the_tail_is_sampled_from_the_share_stating_in_the_window():
     assert counting.samples_tail(found, {13}, settings=SETTINGS)
     assert not counting.samples_tail(found, {11}, settings=SETTINGS)
     assert counting.samples_tail(found.slim(), {13, 15}, settings=SETTINGS)
+
+
+# Ten chunks ranked in pool order; six read at most, two ranks a step.
+TEN = np.arange(100, 110)
+FALLING = np.linspace(1.0, 0.1, 10)
+STEPPED = CountConfig(
+    exact_depth=6, exact_step=2, tail_window=2, min_tail_share=0.5, tail_sample=2
+)
+
+
+def test_the_first_step_reads_its_ranks_and_the_own_clusters():
+    found = counting.shortlist(TEN, FALLING, [108], settings=STEPPED)
+
+    assert (found.depth, found.exact) == (2, (100, 101, 108))
+    assert found.deepest == (100, 101, 102, 103, 104, 105, 108)
+    assert (found.tail.tolist(), found.ranks[108]) == ([106, 107, 109], 8)
+
+
+def test_a_narrative_whose_last_ranks_state_too_little_stops_early():
+    found = counting.shortlist(TEN, FALLING, [], settings=STEPPED)
+
+    assert not counting.continues(found, set(), settings=STEPPED)
+    assert not counting.samples_tail(found, {100, 101}, settings=STEPPED)
+
+
+def test_a_narrative_whose_last_ranks_state_enough_reads_the_next_step():
+    found = counting.shortlist(TEN, FALLING, [103], settings=STEPPED)
+
+    assert counting.continues(found, {101}, settings=STEPPED)
+    deeper, new = counting.advance(found, settings=STEPPED)
+
+    # 103 is an own-cluster chunk, read in the first step already.
+    assert (deeper.depth, new, deeper.exact) == (4, (102,), (100, 101, 102, 103))
+    assert counting.window(deeper, settings=STEPPED) == (102, 103)
+
+
+def test_a_narrative_read_to_the_depth_samples_the_tail_while_it_still_states():
+    found = counting.shortlist(TEN, FALLING, [], settings=STEPPED)
+    everything = set(TEN.tolist())
+    steps = 0
+    while counting.continues(found, everything, settings=STEPPED):
+        found, _ = counting.advance(found, settings=STEPPED)
+        steps += 1
+
+    assert (steps, found.depth) == (2, 6)
+    assert counting.samples_tail(found, everything, settings=STEPPED)
+    assert not counting.samples_tail(found, {100, 101}, settings=STEPPED)
+    halfway, _ = counting.advance(
+        counting.shortlist(TEN, FALLING, [], settings=STEPPED), settings=STEPPED
+    )
+    assert not counting.samples_tail(halfway, everything, settings=STEPPED)
+
+
+def test_a_window_wider_than_a_step_is_refused():
+    with pytest.raises(ValueError, match="exact_step"):
+        CountConfig(exact_step=100, tail_window=101)
 
 
 def test_the_tail_sample_is_drawn_without_replacement_and_kept_by_rank():
@@ -133,8 +189,8 @@ def test_a_counted_narrative_is_selected_from_enough_confirmed_parents():
 
 
 def test_a_tail_window_deeper_than_the_depth_is_refused():
-    with pytest.raises(ValueError, match="tail_window"):
-        CountConfig(exact_depth=10, tail_window=11)
+    with pytest.raises(ValueError, match="exact_depth"):
+        CountConfig(exact_depth=10, exact_step=20, tail_window=11)
 
 
 def test_a_topic_pool_holds_the_rows_of_the_chunks_whose_message_is_on_it():
