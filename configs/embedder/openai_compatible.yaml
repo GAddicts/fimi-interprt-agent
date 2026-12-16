@@ -2,8 +2,8 @@
 
 kind: "openai_compatible"
 base_url: "http://localhost:8001"
-model: ???  # must be the model the manifest's chunk embeddings name
-revision: ???  # the revision the server serves; must be the one the manifest's chunk embeddings name
+model: ???  # must be the model of the vectors its own are compared with: the manifest's chunk embeddings, or the store's
+revision: ???  # the revision the server serves; must be the one of the vectors its own are compared with
 batch_size: 64
 timeout_s: 60.0
 retries: 4  # further tries of a call that failed on the network or got a 5xx reply

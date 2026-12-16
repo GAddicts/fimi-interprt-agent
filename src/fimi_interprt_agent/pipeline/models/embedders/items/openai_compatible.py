@@ -29,11 +29,12 @@ class OpenaiCompatibleEmbedderConfig(EmbedderConfig):
 
     base_url: str = "http://localhost:8001"
     model: str = Field(
-        description="must be the model the manifest's chunk embeddings name"
+        description="must be the model of the vectors its own are compared with: "
+        "the manifest's chunk embeddings, or the store's"
     )
     revision: str = Field(
-        description="the revision the server serves; must be the one the "
-        "manifest's chunk embeddings name"
+        description="the revision the server serves; must be the one of the "
+        "vectors its own are compared with"
     )
     batch_size: PositiveInt = 64
     timeout_s: PositiveFloat = 60.0

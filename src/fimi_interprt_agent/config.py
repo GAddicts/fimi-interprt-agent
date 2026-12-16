@@ -25,6 +25,7 @@ from fimi_interprt_agent.pipeline.models.embedders.base import (
     EmbedderConfig,
     EmbedderFactory,
 )
+from fimi_interprt_agent.pipeline.models.stores.base import StoreConfig, StoreFactory
 from fimi_interprt_agent.pipeline.models.writers.base import WriterConfig, WriterFactory
 from fimi_interprt_agent.pipeline.steps.evidence.steps import EvidenceConfig
 from fimi_interprt_agent.pipeline.steps.naming.chunks import ChunkNamingConfig
@@ -34,8 +35,10 @@ from fimi_interprt_agent.pipeline.steps.sampling.sets import SamplingConfig
 from fimi_interprt_agent.pipeline.steps.summary.steps import SummaryConfig
 from fimi_interprt_agent.pipeline.steps.support.steps import (
     AssignConfig,
+    ReadConfig,
     SupportConfig,
 )
+from fimi_interprt_agent.pipeline.steps.tracing.steps import TraceConfig
 
 
 class EntryConfig(Schema):
@@ -299,6 +302,45 @@ class InterpretConfig(EntryConfig):
         return EmbedderFactory.validate(data)
 
 
+class TracePostsConfig(EntryConfig):
+    """Entry config of `fimi-interprt-agent-trace-posts`."""
+
+    run_dir: Path = Field(
+        description="an interpret or name-clusters run folder, whose "
+        "narratives.parquet and assignments.parquet are read"
+    )
+    trace: TraceConfig = TraceConfig()
+    support: ReadConfig = ReadConfig()
+    concurrency: PositiveInt = Field(default=32, description="System 1 calls at once")
+    max_failed_share: float = Field(
+        default=0.02,
+        ge=0,
+        le=1,
+        description="a run stops before writing results when more of its System 1 "
+        "decisions failed than this share",
+    )
+    # SerializeAsAny keeps the kind's own fields in the run's config.yaml.
+    system_one: SerializeAsAny[DeciderConfig]
+    # Embeds each narrative's sentence in the space of the store's vectors.
+    embedder: SerializeAsAny[EmbedderConfig]
+    store: SerializeAsAny[StoreConfig]
+
+    @field_validator("system_one", mode="before")
+    @classmethod
+    def _decider_by_kind(cls, data: Mapping[str, Any] | KindConfig) -> KindConfig:
+        return DeciderFactory.validate(data)
+
+    @field_validator("embedder", mode="before")
+    @classmethod
+    def _embedder_by_kind(cls, data: Mapping[str, Any] | KindConfig) -> KindConfig:
+        return EmbedderFactory.validate(data)
+
+    @field_validator("store", mode="before")
+    @classmethod
+    def _store_by_kind(cls, data: Mapping[str, Any] | KindConfig) -> KindConfig:
+        return StoreFactory.validate(data)
+
+
 GENERATED = (
     ConfigFile("defaults/run.yaml", MainConfig),
     ConfigFile(
@@ -324,5 +366,10 @@ GENERATED = (
         "defaults/interpret.yaml",
         InterpretConfig,
         groups=("system_one", "system_two", "writer", "embedder"),
+    ),
+    ConfigFile(
+        "defaults/trace_posts.yaml",
+        TracePostsConfig,
+        groups=("system_one", "embedder", "store"),
     ),
 )

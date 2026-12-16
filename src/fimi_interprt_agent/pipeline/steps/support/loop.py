@@ -11,11 +11,11 @@ from fimi_interprt_agent.pipeline.steps.sampling import passages
 from fimi_interprt_agent.pipeline.steps.sampling.passages import Passage
 from fimi_interprt_agent.pipeline.steps.support import steps
 from fimi_interprt_agent.pipeline.steps.support.steps import (
-    AssignConfig,
     Assignment,
     Candidate,
     Confirmation,
     Pair,
+    ReadConfig,
     Unit,
 )
 
@@ -26,7 +26,7 @@ def assign(
     texts: Mapping[str, str],
     *,
     decider: Decider[Any],
-    settings: AssignConfig,
+    settings: ReadConfig,
     concurrency: int,
 ) -> list[Assignment]:
     """Return the verdict of every unit on every candidate, by candidate then unit.
@@ -49,7 +49,7 @@ def assign_groups(
     texts: Mapping[str, str],
     *,
     decider: Decider[Any],
-    settings: AssignConfig,
+    settings: ReadConfig,
     concurrency: int,
 ) -> list[Assignment]:
     """Return, group by group, the verdict of each group's units on its candidates.

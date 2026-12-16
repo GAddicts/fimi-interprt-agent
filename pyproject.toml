@@ -19,6 +19,7 @@ dependencies = [
     "httpx>=0.29.0",
     "anthropic>=2.20.0",
     "pyyaml>=6.0.4",
+    "psycopg[binary]>=3.3.10",
 ]
 
 [project.scripts]
@@ -30,6 +31,7 @@ fimi-interprt-agent-name-clusters = "fimi_interprt_agent.cli.name_clusters:main"
 fimi-interprt-agent-place-clusters = "fimi_interprt_agent.cli.place_clusters:main"
 fimi-interprt-agent-match-narratives = "fimi_interprt_agent.cli.match_narratives:main"
 fimi-interprt-agent-interpret = "fimi_interprt_agent.cli.interpret:main"
+fimi-interprt-agent-trace-posts = "fimi_interprt_agent.cli.trace_posts:main"
 
 [dependency-groups]
 dev = [
@@ -147,23 +149,23 @@ layers = [
 exhaustive = true
 
 [[tool.importlinter.contracts]]
-name = "Layers of pipeline.steps: summary above naming, placement and evidence, above support"
+name = "Layers of pipeline.steps: summary above naming, placement, evidence and tracing, above support"
 type = "layers"
 containers = ["fimi_interprt_agent.pipeline.steps"]
 layers = [
     "summary",
-    "naming | placement | evidence",
+    "naming | placement | evidence | tracing",
     "support",
     "sampling",
 ]
 exhaustive = true
 
 [[tool.importlinter.contracts]]
-name = "Layers of pipeline.models: decisions, writers and embedders are siblings"
+name = "Layers of pipeline.models: decisions, writers, embedders and stores are siblings"
 type = "layers"
 containers = ["fimi_interprt_agent.pipeline.models"]
 layers = [
-    "decisions | writers | embedders",
+    "decisions | writers | embedders | stores",
 ]
 exhaustive = true
 

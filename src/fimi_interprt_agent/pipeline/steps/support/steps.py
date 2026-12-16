@@ -39,8 +39,8 @@ STATUSES: tuple[NarrativeStatus, ...] = (
 )
 
 
-class AssignConfig(Schema):
-    """How System 1 assigns texts to narratives."""
+class ReadConfig(Schema):
+    """How System 1 reads texts against narratives."""
 
     states_cutoff: float = Field(
         default=0.5,
@@ -64,6 +64,11 @@ class AssignConfig(Schema):
         description="a run whose estimate of System 1 decisions is larger is "
         "refused before any call",
     )
+
+
+class AssignConfig(ReadConfig):
+    """How System 1 assigns texts to narratives and System 2 confirms its positives."""
+
     confirm: bool = Field(
         default=False,
         description="true: System 2 reads again each text System 1 says states a "
@@ -230,14 +235,14 @@ def estimate_decisions(narratives: int, passage_count: int) -> int:
 
 
 def passage_count(
-    units: Sequence[Unit], texts: Mapping[str, str], *, settings: AssignConfig
+    units: Sequence[Unit], texts: Mapping[str, str], *, settings: ReadConfig
 ) -> int:
     """Return the number of passages of the units' texts."""
     return sum(passage_counts(units, texts, settings=settings).values())
 
 
 def passage_counts(
-    units: Sequence[Unit], texts: Mapping[str, str], *, settings: AssignConfig
+    units: Sequence[Unit], texts: Mapping[str, str], *, settings: ReadConfig
 ) -> dict[str, int]:
     """Return the number of passages of each unit's text, by representative."""
     return {
@@ -271,7 +276,7 @@ def pair_groups(
     ]
 
 
-def check_decisions(estimate: int, *, settings: AssignConfig) -> None:
+def check_decisions(estimate: int, *, settings: ReadConfig) -> None:
     """Refuse a run whose estimate of decisions exceeds `max_decisions`.
 
     Raises:
@@ -290,7 +295,7 @@ def assignment_of(
     representative_id: str,
     answers: Sequence[tuple[Passage, Answer]],
     *,
-    settings: AssignConfig,
+    settings: ReadConfig,
 ) -> Assignment:
     """Return a text's verdict from the answers about each of its passages.
 

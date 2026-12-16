@@ -20,7 +20,7 @@ flowchart TD
     subgraph project["fimi_interprt_agent"]
         cli["cli/<br/>one module per console script"]:::side
         config["config.py<br/>entry config schemas"]:::pure
-        paths["paths.py<br/>repository paths"]:::side
+        paths["paths.py<br/>repository paths, environment reads"]:::side
         storedruns["evaluation/stored_runs/<br/>loads a stored run's parquet tables"]:::side
         manifests["pipeline/inputs/manifests/<br/>schema.py: manifest format; loading.py: reads, writes, fingerprints"]:::side
         index["pipeline/inputs/index/<br/>search.py: nearest messages; loading.py: builds from a manifest"]:::side
@@ -58,6 +58,10 @@ flowchart TD
         msteps["pipeline/steps/summary/steps.py<br/>request, checks of a summary"]:::pure
         mloop["pipeline/steps/summary/loop.py<br/>asks the writer, again while a check fails"]:::side
         mreport["pipeline/steps/summary/report.py<br/>reads the prompt, writes narratives, trace, figures"]:::side
+        stores["pipeline/models/stores/<br/>family: databases of messages, links and vectors"]:::side
+        tsteps["pipeline/steps/tracing/steps.py<br/>URL forms, link and semantic rows, figures"]:::pure
+        tloop["pipeline/steps/tracing/loop.py<br/>asks the store for linking and nearest posts"]:::side
+        treport["pipeline/steps/tracing/report.py<br/>reads narratives and support, writes post traces"]:::side
         cli --> config
         cli --> paths
         config --> decisions
@@ -123,6 +127,13 @@ flowchart TD
         nchunkloop --> sloop
         nchunkreport --> sreport2
         cli --> nchunkreport
+        config --> stores
+        config --> tsteps
+        cli --> stores
+        cli --> tloop --> tsteps --> stores
+        tloop --> stores
+        tsteps --> ssteps
+        cli --> treport --> tsteps
     end
     nuikit["nuikit<br/>config, configgen, registry, errors,<br/>logging, runs, seeding"]:::kit
     project --> nuikit
@@ -174,11 +185,25 @@ in one call, which the decision model answers about seven times faster than one 
 `first_question_alone` it asks the first question alone and the rest once that is answered, so a server that caches
 prompt prefixes and puts the text before the questions can reuse the text it read, which is unverified; a failure of either call fails the whole batch.
 
+`tracing` sits above `support`, whose question and loop it reuses: `steps.py` normalises a link (no scheme, user,
+leading `www.`, `m.` or `amp.`, fragment, trailing slash or tracking parameter, the other parameters sorted), turns
+the store's linking posts into one row per narrative, post and article they link to, keeps each near post once by its
+nearest chunk, and sums up the figures; `loop.py` asks the store; `report.py` reads a run's narratives by status and
+the messages that state each (only those System 2 confirmed of a narrative it was asked about) and writes
+`post_traces.parquet`. A `stores` kind is effectful, its SQL building and row mapping pure module functions. The
+store matches links by `stores/base.py`'s `link_key`, which the `pgvector` kind writes in SQL with the same patterns:
+a coarser key than `normalise_url`'s form (the query goes, the path is lowercase), so the store returns every link
+that may match and `steps.py` keeps those that do. The `pgvector` kind never prepares a statement, so Postgres plans
+each k-NN query with its values and uses the model's partial HNSW index, and keeps its filters inside the subquery
+that orders by distance.
+
 The agent never embeds a message or a chunk: the clustering tool supplies those embeddings. An old stored run has
 none, so `scripts/import_stored_run.py` embeds it once, with its own dependencies, and writes it with
 `evaluation.stored_runs`. Chunk naming embeds only the candidates' sentences, with an `embedders` kind: one that asks a
 served model over HTTP keeps torch out of the agent, and the command refuses an embedder whose model or revision is not
-the one the chunk embeddings name, or whose vectors have another dimension.
+the one the chunk embeddings name, or whose vectors have another dimension. `trace-posts` embeds each narrative's
+sentence the same way and refuses an embedder whose model is not the one `vec.models` names for `store.model_id`, or
+whose vectors have another dimension than the store's.
 
 `nuikit` is the library every project from the template builds on: what schemas and families extend, and what an
 entry point sets up before it runs. `[tool.uv.sources]` pins its release tag; `copier update` moves the pin when the
@@ -280,8 +305,8 @@ texts are one family, read and confirmed once.
 Dependencies point down: `cli` > `config` > `evaluation` > `pipeline` > `paths`. `evaluation` may import `pipeline`;
 `pipeline` never imports `evaluation` or `cli`. Inside `pipeline`, `steps` > `models | inputs`; inside each group:
 
-- `steps`: `summary` > `naming | placement | evidence` > `support` > `sampling`;
-- `models`: `decisions | writers | embedders`;
+- `steps`: `summary` > `naming | placement | evidence | tracing` > `support` > `sampling`;
+- `models`: `decisions | writers | embedders | stores`;
 - `inputs`: `index` > `manifests | taxonomies`;
 - `evaluation`: `comparison` > `stored_runs`.
 
@@ -312,10 +337,12 @@ configs/                  Hydra YAML; generated files say so in their first line
   place_clusters.yaml     entry config of fimi-interprt-agent-place-clusters; picks two deciders, decider@system_one and decider@system_two (built only with placement.ask_system_two)
   match_narratives.yaml   entry config of fimi-interprt-agent-match-narratives; picks System 1 as decider@system_one
   interpret.yaml          entry config of fimi-interprt-agent-interpret; picks decider@system_one, decider@system_two, the writer and the embedder
+  trace_posts.yaml        entry config of fimi-interprt-agent-trace-posts; picks decider@system_one, the embedder and the store
   defaults/<command>.yaml every setting of a command's schema with its default (generated)
   decider/<kind>.yaml     each decider kind with its defaults, selected by decider=<kind> (generated)
   writer/<kind>.yaml      each writer kind with its defaults, selected by writer=<kind> (generated); haiku.yaml is a preset
   embedder/<kind>.yaml    each embedder kind with its defaults, selected by embedder=<kind> (generated)
+  store/<kind>.yaml       each store kind with its defaults, selected by store=<kind> (generated)
   sample.yaml             entry config of fimi-interprt-agent-sample
   hydra/default.yaml      a run gets no Hydra files; the app writes runs/
 src/fimi_interprt_agent/
@@ -330,6 +357,7 @@ src/fimi_interprt_agent/
       decisions/          family: deciders that answer a closed question about a text (constant, systemone, anthropic, cascade); asking.py asks many at once, questions.py holds the standard questions
       writers/            family: models that write text to a JSON schema (scripted, anthropic)
       embedders/          family: models that embed sentences (hashed, openai_compatible)
+      stores/             family: databases of messages, the links they carry and their vectors (pgvector)
     steps/                the domain logic of the commands
       sampling/           a cluster's sets: families.py groups duplicates, sets.py draws, figures.py sums up, passages.py splits long texts, report.py writes
       support/            assign texts to narratives and select a cover: steps.py decides, counting.py counts chunks, loop.py asks System 1, report.py reads and writes tables
@@ -337,10 +365,11 @@ src/fimi_interprt_agent/
       placement/          place clusters: steps.py builds questions and decides, loop.py places one cluster, report.py writes, stage.py runs the stage for every command
       evidence/           quote narratives: steps.py splits sentences and picks, loop.py asks System 1, report.py reads and writes tables
       summary/            summarise narratives: steps.py counts figures and checks, loop.py asks the writer, report.py writes
+      tracing/            trace narratives to posts by link and k-NN: steps.py decides, loop.py asks the store, report.py reads and writes tables
   evaluation/             offline checks of the pipeline
     stored_runs/          stored run of the old pipeline: model.py holds the records, loading.py reads the parquet tables, selection.py chooses the messages to export, exporting.py writes them as a manifest
     comparison/           compare readers: questions.py builds items, agreement.py compares, report.py asks and writes
-  paths.py                repository paths, from the .project-root marker
+  paths.py                repository paths, from the .project-root marker; environment_value reads a variable (ENV-3)
 tests/                    mirrors src/ module by module
   test_invariants.py      configs compose and are fresh, kinds build, import layers hold
   integration/            end to end, `-m integration`
@@ -398,6 +427,7 @@ so they see every family even before any code uses it.
 | a decider | `src/fimi_interprt_agent/pipeline/models/decisions/items/<kind>.py` | `make configs`; select it with `decider=<kind>` |
 | a writer | `src/fimi_interprt_agent/pipeline/models/writers/items/<kind>.py` | `make configs`; select it with `writer=<kind>` |
 | an embedder | `src/fimi_interprt_agent/pipeline/models/embedders/items/<kind>.py` | `make configs`; select it with `embedder=<kind>` |
+| a store | `src/fimi_interprt_agent/pipeline/models/stores/items/<kind>.py` | `make configs`; select it with `store=<kind>` |
 | an item | `src/fimi_interprt_agent/pipeline/models/<family>/items/<kind>.py` | `make configs` |
 | an entry config | a schema in `config.py` listed in `GENERATED` as `defaults/<command>.yaml`, and `configs/<command>.yaml` composing it | a `cli/<command>.py` and a console script |
 | a setting | a field with a default on the schema, described only if its name leaves something open (DOC-7) | `make configs` |
