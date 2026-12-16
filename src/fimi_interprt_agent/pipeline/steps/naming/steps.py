@@ -691,11 +691,24 @@ def claims_of(written: Written, *, settings: NamingConfig) -> list[str]:
         WriteFailed: The reply has no list of strings under `narratives`, or
             `events` is not one.
     """
+    narratives, events = split_claims(written, settings=settings)
+    return narratives + events
+
+
+def split_claims(
+    written: Written, *, settings: NamingConfig
+) -> tuple[list[str], list[str]]:
+    """Return the reply's narratives and its event reports apart, as `claims_of` does.
+
+    Raises:
+        WriteFailed: The reply has no list of strings under `narratives`, or
+            `events` is not one.
+    """
     narratives = _sentences(written.data.get("narratives"), "narratives")
     events = _sentences(written.data.get("events", []), "events")
     return (
-        narratives[: settings.candidates_per_cluster]
-        + events[: settings.events_per_cluster]
+        narratives[: settings.candidates_per_cluster],
+        events[: settings.events_per_cluster],
     )
 
 

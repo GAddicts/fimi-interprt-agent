@@ -49,16 +49,16 @@ from fimi_interprt_agent.pipeline.steps.support.steps import (
 
 _CHECKPOINTS_DIR = "scopes"
 
-_NARRATIVES_FILE = "narratives.parquet"
-_CLUSTERS_FILE = "clusters.parquet"
-_TRACE_FILE = "trace.jsonl"
-_SUMMARY_FILE = "summary.json"
-_PHRASES_FILE = "attribution_phrases.txt"
-_PLACEMENTS_FILE = "placements.parquet"
-_MESSAGE_TOPICS_FILE = "message_topics.parquet"
-_RESULT_FILE = "result.json"
-_SCOPE_FILE = "scope.json"
-_NARRATIVES_SCHEMA = pa.schema(
+NARRATIVES_FILE = "narratives.parquet"
+CLUSTERS_FILE = "clusters.parquet"
+TRACE_FILE = "trace.jsonl"
+SUMMARY_FILE = "summary.json"
+PHRASES_FILE = "attribution_phrases.txt"
+PLACEMENTS_FILE = "placements.parquet"
+MESSAGE_TOPICS_FILE = "message_topics.parquet"
+RESULT_FILE = "result.json"
+SCOPE_FILE = "scope.json"
+NARRATIVES_SCHEMA = pa.schema(
     [
         ("id", pa.string()),
         ("cluster_id", pa.string()),
@@ -121,7 +121,7 @@ def read_prompts(folder: Path) -> Prompts:
     """Return `propose.md` and the phrases of `attribution_phrases.txt` in `folder`."""
     return Prompts(
         propose=_read_prompt(folder, "propose"),
-        attribution=_read_phrases(folder / _PHRASES_FILE),
+        attribution=_read_phrases(folder / PHRASES_FILE),
     )
 
 
@@ -154,7 +154,7 @@ def read_placements(folder: Path) -> Placements:
     Raises:
         DataError: A table is missing or lacks a column.
     """
-    placed, topics_path = folder / _PLACEMENTS_FILE, folder / _MESSAGE_TOPICS_FILE
+    placed, topics_path = folder / PLACEMENTS_FILE, folder / MESSAGE_TOPICS_FILE
     for path in (placed, topics_path):
         if not path.is_file():
             raise DataError(
@@ -224,7 +224,7 @@ def write(
     """Write narratives, assignments, clusters, the trace and the summary."""
     _write_tables(results, clusters, run_dir)
     text = json.dumps(asdict(summary), ensure_ascii=False, indent=2)
-    (run_dir / _SUMMARY_FILE).write_text(text + "\n", encoding="utf-8")
+    (run_dir / SUMMARY_FILE).write_text(text + "\n", encoding="utf-8")
 
 
 def _write_tables(
@@ -238,8 +238,8 @@ def _write_tables(
         for candidate in result.candidates
     ]
     pq.write_table(
-        pa.Table.from_pylist(rows, schema=_NARRATIVES_SCHEMA),
-        folder / _NARRATIVES_FILE,
+        pa.Table.from_pylist(rows, schema=NARRATIVES_SCHEMA),
+        folder / NARRATIVES_FILE,
     )
     units = [u for r in results for u in (*r.scope.units, *r.scope.unclustered)]
     support_report.write_assignments(
@@ -250,9 +250,9 @@ def _write_tables(
     )
     pq.write_table(
         pa.Table.from_pylist([asdict(c) for c in clusters], schema=_CLUSTERS_SCHEMA),
-        folder / _CLUSTERS_FILE,
+        folder / CLUSTERS_FILE,
     )
-    with (folder / _TRACE_FILE).open("w", encoding="utf-8") as trace:
+    with (folder / TRACE_FILE).open("w", encoding="utf-8") as trace:
         for result in results:
             for record in result.trace:
                 trace.write(json.dumps(asdict(record), ensure_ascii=False) + "\n")
@@ -285,9 +285,9 @@ def write_checkpoint(
     part.mkdir(parents=True)
     _write_tables([result], clusters, part)
     text = json.dumps(asdict(result), ensure_ascii=False, default=_json_of)
-    (part / _RESULT_FILE).write_text(text + "\n", encoding="utf-8")
+    (part / RESULT_FILE).write_text(text + "\n", encoding="utf-8")
     text = json.dumps(fingerprint, ensure_ascii=False, indent=2)
-    (part / _SCOPE_FILE).write_text(text + "\n", encoding="utf-8")
+    (part / SCOPE_FILE).write_text(text + "\n", encoding="utf-8")
     _replace(part, folder)
     return folder
 
@@ -332,9 +332,7 @@ def read_fingerprints(
         )
     found = {}
     for scope_id in scope_ids:
-        path = (
-            run_dir / _CHECKPOINTS_DIR / steps.checkpoint_name(scope_id) / _SCOPE_FILE
-        )
+        path = run_dir / _CHECKPOINTS_DIR / steps.checkpoint_name(scope_id) / SCOPE_FILE
         if path.is_file():
             found[scope_id] = json.loads(path.read_text(encoding="utf-8"))
     return found
@@ -343,8 +341,8 @@ def read_fingerprints(
 def read_checkpoint(run_dir: Path, scope_id: str) -> Checkpoint:
     """Return the checkpoint of `scope_id` that `read_fingerprints` found complete."""
     folder = run_dir / _CHECKPOINTS_DIR / steps.checkpoint_name(scope_id)
-    stored = json.loads((folder / _SCOPE_FILE).read_text(encoding="utf-8"))
-    result = json.loads((folder / _RESULT_FILE).read_text(encoding="utf-8"))
+    stored = json.loads((folder / SCOPE_FILE).read_text(encoding="utf-8"))
+    result = json.loads((folder / RESULT_FILE).read_text(encoding="utf-8"))
     return Checkpoint(stored, _result_of(result))
 
 
@@ -471,10 +469,10 @@ def read_judged(folder: Path) -> list[Judged]:
         DataError: The table is missing or lacks a column, or a kind or status
             is not one this version writes.
     """
-    path = folder / _NARRATIVES_FILE
+    path = folder / NARRATIVES_FILE
     if not path.is_file():
         raise DataError(
-            f"no {_NARRATIVES_FILE} in {folder}; point narratives_dir at a "
+            f"no {NARRATIVES_FILE} in {folder}; point narratives_dir at a "
             "name-clusters or interpret run folder"
         )
     loading.require_columns(path, _JUDGED_COLUMNS)
@@ -512,7 +510,7 @@ def write_confirmed(
     `review` with the reason `unconfirmed`. Columns of the same names are
     replaced.
     """
-    path = folder / _NARRATIVES_FILE
+    path = folder / NARRATIVES_FILE
     table = pq.read_table(path)
     table = table.drop_columns(
         [n for n in _CONFIRMED_COLUMNS.names if n in table.column_names]
@@ -549,7 +547,7 @@ def write_confirmed_cover(
     member messages covered and all members, over the clusters of the table.
     Columns of the same names are replaced.
     """
-    path = folder / _CLUSTERS_FILE
+    path = folder / CLUSTERS_FILE
     table = pq.read_table(path)
     table = table.drop_columns(
         [n for n in _COVER_COLUMNS.names if n in table.column_names]
@@ -587,7 +585,7 @@ def write_confirmed_cover(
 
 def add_to_summary(folder: Path, key: str, figures: AttrsInstance) -> None:
     """Add a stage's figures under `key` to the summary.json a naming run wrote."""
-    path = folder / _SUMMARY_FILE
+    path = folder / SUMMARY_FILE
     summary = json.loads(path.read_text(encoding="utf-8"))
     summary[key] = asdict(figures)
     text = json.dumps(summary, ensure_ascii=False, indent=2)

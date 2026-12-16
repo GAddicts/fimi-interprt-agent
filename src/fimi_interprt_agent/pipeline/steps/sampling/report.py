@@ -1,4 +1,4 @@
-"""Read a run's message texts, and write its sample sets and figures."""
+"""Read a run's message and chunk texts, and write its sample sets and figures."""
 
 import json
 from collections.abc import Mapping, Sequence
@@ -20,13 +20,34 @@ _FIGURES_FILE = "sampling.json"
 def read_texts(manifest: Manifest) -> Mapping[str, str]:
     """Return the text of every message in the run; a null text becomes empty."""
     part = manifest.messages
-    loading.require_columns(part.path, [part.id_column, part.text_column])
-    table = pq.read_table(part.path, columns=[part.id_column, part.text_column])
+    return _column(part.path, part.id_column, part.text_column)
+
+
+def read_chunk_texts(manifest: Manifest) -> Mapping[str, str]:
+    """Return the text of every chunk in the run; empty without a chunks part."""
+    part = manifest.chunks
+    if part is None:
+        return {}
+    return _column(part.path, part.id_column, part.text_column)
+
+
+def read_titles(manifest: Manifest) -> Mapping[str, str]:
+    """Return the title of every message; empty without `title_column`."""
+    part = manifest.messages
+    if part.title_column is None:
+        return {}
+    return _column(part.path, part.id_column, part.title_column)
+
+
+def _column(path: Path, id_column: str, column: str) -> dict[str, str]:
+    """Return a table's `column` by id; a null value becomes empty."""
+    loading.require_columns(path, [id_column, column])
+    table = pq.read_table(path, columns=[id_column, column])
     return {
-        str(message_id): "" if text is None else str(text)
-        for message_id, text in zip(
-            table.column(part.id_column).to_pylist(),
-            table.column(part.text_column).to_pylist(),
+        str(row_id): "" if value is None else str(value)
+        for row_id, value in zip(
+            table.column(id_column).to_pylist(),
+            table.column(column).to_pylist(),
             strict=True,
         )
     }

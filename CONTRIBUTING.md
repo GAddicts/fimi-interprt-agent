@@ -32,11 +32,17 @@ flowchart TD
         sets["pipeline/steps/sampling/families.py, sets.py, figures.py<br/>duplicate families, sample sets, figures"]:::pure
         sreport["pipeline/steps/sampling/report.py<br/>reads texts, writes samples and figures"]:::side
         writers["pipeline/models/writers/<br/>family: models that write text to a schema"]:::side
+        embedders["pipeline/models/embedders/<br/>family: models that embed sentences"]:::side
         asking["pipeline/models/decisions/asking.py, questions.py<br/>asks many questions, the standard question"]:::side
         nsteps["pipeline/steps/naming/steps.py<br/>scopes, shown texts, requests, summary"]:::pure
         nloop["pipeline/steps/naming/loop.py<br/>proposes per cluster, assigns, selects for one scope"]:::side
         nreport["pipeline/steps/naming/report.py<br/>reads prompt, phrases and placements; writes the tables and scope checkpoints"]:::side
         nstage["pipeline/steps/naming/stage.py<br/>the naming stage the commands share: scopes, estimate, names or resumes, writes, confirms"]:::side
+        nchunks["pipeline/steps/naming/chunks.py<br/>chunk clusters named, chunks shown, merge rounds"]:::pure
+        nchunkloop["pipeline/steps/naming/chunk_loop.py<br/>writer proposes, System 1 judges pairs and reads chunks"]:::side
+        nchunkreport["pipeline/steps/naming/chunk_report.py<br/>reads message topics, writes the chunk tables"]:::side
+        nchunkstage["pipeline/steps/naming/chunk_stage.py<br/>chunk naming in interpret: name, merge, count, confirm, write"]:::side
+        scounting["pipeline/steps/support/counting.py<br/>shortlist by similarity, tail sample, estimates"]:::pure
         passages["pipeline/steps/sampling/passages.py<br/>splits a text into passages"]:::pure
         ssteps["pipeline/steps/support/steps.py<br/>verdicts, greedy cover, statuses, figures"]:::pure
         sloop["pipeline/steps/support/loop.py<br/>asks System 1 about every passage and candidate"]:::side
@@ -107,6 +113,16 @@ flowchart TD
         msteps --> nsteps
         mloop --> writers
         cli --> mreport --> msteps
+        config --> embedders
+        cli --> embedders
+        cli --> nchunkstage --> nchunkloop --> nchunks --> nsteps
+        nchunkstage --> nchunkreport --> nchunks
+        nchunkstage --> embedders
+        nchunkstage --> scounting --> ssteps
+        nchunks --> scounting
+        nchunkloop --> sloop
+        nchunkreport --> sreport2
+        cli --> nchunkreport
     end
     nuikit["nuikit<br/>config, configgen, registry, errors,<br/>logging, runs, seeding"]:::kit
     project --> nuikit
@@ -158,8 +174,11 @@ in one call, which the decision model answers about seven times faster than one 
 `first_question_alone` it asks the first question alone and the rest once that is answered, so a server that caches
 prompt prefixes and puts the text before the questions can reuse the text it read, which is unverified; a failure of either call fails the whole batch.
 
-The agent never embeds: the clustering tool supplies the embeddings. An old stored run has none, so
-`scripts/import_stored_run.py` embeds it once, with its own dependencies, and writes it with `evaluation.stored_runs`.
+The agent never embeds a message or a chunk: the clustering tool supplies those embeddings. An old stored run has
+none, so `scripts/import_stored_run.py` embeds it once, with its own dependencies, and writes it with
+`evaluation.stored_runs`. Chunk naming embeds only the candidates' sentences, with an `embedders` kind: one that asks a
+served model over HTTP keeps torch out of the agent, and the command refuses an embedder whose model or revision is not
+the one the chunk embeddings name, or whose vectors have another dimension.
 
 `nuikit` is the library every project from the template builds on: what schemas and families extend, and what an
 entry point sets up before it runs. `[tool.uv.sources]` pins its release tag; `copier update` moves the pin when the
@@ -221,13 +240,48 @@ the pairs, the confirmed share overall and per kind, the narratives moved to rev
 tokens and wall time. Evidence then quotes only confirmed texts of a narrative that was asked about.
 `match-narratives` with `support.confirm=true` asks System 2 about every pair System 1 says states.
 
+## Chunk naming
+
+`interpret` chooses how it names once, in `main`: `_choose_naming` returns one of three `_Naming` implementations,
+copied from `narratives_dir`, by message (the naming stage) or, with `chunk_naming.enabled`, by chunk. Each says
+whether it needs System 2, checks itself before the run starts, names, confirms and says what to print; chunk naming
+reads its chunks, their texts and the titles when it is chosen, before any call, and confirms its own counts.
+
+`naming/chunk_stage.py` runs after placement and hands evidence and summary the same two tables a naming run writes.
+Its settings are `chunk_naming` (`naming/chunks.py`'s `ChunkNamingConfig`, which extends `support/counting.py`'s
+`CountConfig`), apart from `naming` and `support`, so a message run and its checkpoints never see them; the writer's
+request and what it shows follow `naming`, the guards and the status rule `support`. `naming/chunks.py` decides: which
+chunk clusters are named (`describe`), which chunks the writer sees (`order_by_centrality`, `pick_shown`,
+`format_shown`), the candidates of a reply (`parse_candidates`, built on `steps.split_claims`), the merge, and the
+narratives with their supporting parents (`assemble`, with `read_chunks`, `best_chunks` and `locate`). `merge` runs
+rounds over the groups' representatives: `shortlist_pairs` shortlists each one's nearest of its own list, the pairs
+not judged in an earlier round are judged (the same from `merge_sure`, else by the `judge` it is given), an earlier
+answer stands, and `group_by_leader` has each representative join the leader with the most parents it was judged the
+same as. The other members of a joining group are each judged against the leader they join; those judged different
+stay, under the one with the most parents, and are judged against it in turn, so every member was judged the same as
+its own representative. `chunk_loop.py`'s `PairJudge` is that judge: System 1's `states` question asked both ways,
+the pair the same when both reach `merge_threshold`. `support/counting.py` decides the count: `topic_pools` and
+`pool_of` give a narrative's pool (the chunks of its topics), `shortlist` ranks it by similarity, keeps the first
+`exact_depth` of it and the own clusters' chunks, and reads the first `exact_step` ranks and those chunks;
+`continues` says whether the share System 1 says states in the last `tail_window` ranks read lets it go on, and
+`advance` reads the next step. `chunk_stage.py`'s `_read_steps` runs each step as one batch over every narrative still
+going, so the calls stay at full concurrency, and the guard counts every narrative read to `exact_depth`.
+`samples_tail` passes only a narrative read to `exact_depth` whose window still passes; `draw_tail` samples beyond
+with the narrative's generator (`sets.cluster_rng` of the seed and its id). `draw_confirmations` picks the yes
+families System 2 reads, at most `confirm_sample` split between the exact set and the tail, with a generator of the
+seed and `<id>/confirm`, and `count_totals` scales System 1's yes counts by the shares System 2 confirmed, with
+`wilson`, counting outright what it read in full; `judge_count` gives the status. `chunks.locate` places a chunk in
+its message by pieces of 40 characters when the chunker cleaned the text it cut, so it is no verbatim slice. A shortlist drops its tail's rows once
+read (`slim`), so a large pool is held for one narrative at a time; a sampled one is ranked again. Chunks with equal
+texts are one family, read and confirmed once.
+
 ## Import layers
 
 Dependencies point down: `cli` > `config` > `evaluation` > `pipeline` > `paths`. `evaluation` may import `pipeline`;
 `pipeline` never imports `evaluation` or `cli`. Inside `pipeline`, `steps` > `models | inputs`; inside each group:
 
 - `steps`: `summary` > `naming | placement | evidence` > `support` > `sampling`;
-- `models`: `decisions | writers`;
+- `models`: `decisions | writers | embedders`;
 - `inputs`: `index` > `manifests | taxonomies`;
 - `evaluation`: `comparison` > `stored_runs`.
 
@@ -257,10 +311,11 @@ configs/                  Hydra YAML; generated files say so in their first line
   name_clusters.yaml      entry config of fimi-interprt-agent-name-clusters
   place_clusters.yaml     entry config of fimi-interprt-agent-place-clusters; picks two deciders, decider@system_one and decider@system_two (built only with placement.ask_system_two)
   match_narratives.yaml   entry config of fimi-interprt-agent-match-narratives; picks System 1 as decider@system_one
-  interpret.yaml          entry config of fimi-interprt-agent-interpret; picks decider@system_one, decider@system_two and the writer
+  interpret.yaml          entry config of fimi-interprt-agent-interpret; picks decider@system_one, decider@system_two, the writer and the embedder
   defaults/<command>.yaml every setting of a command's schema with its default (generated)
   decider/<kind>.yaml     each decider kind with its defaults, selected by decider=<kind> (generated)
   writer/<kind>.yaml      each writer kind with its defaults, selected by writer=<kind> (generated); haiku.yaml is a preset
+  embedder/<kind>.yaml    each embedder kind with its defaults, selected by embedder=<kind> (generated)
   sample.yaml             entry config of fimi-interprt-agent-sample
   hydra/default.yaml      a run gets no Hydra files; the app writes runs/
 src/fimi_interprt_agent/
@@ -268,16 +323,17 @@ src/fimi_interprt_agent/
   config.py               entry config schemas + GENERATED (files `make configs` writes)
   pipeline/               the stages of the agent, in three groups
     inputs/               what the stages read
-      manifests/          manifest of a clustering run: schema.py is the format, loading.py reads, writes and fingerprints it
+      manifests/          manifest of a clustering run, its chunks optional: schema.py is the format, loading.py reads, writes and fingerprints it
       taxonomies/         an analyst's taxonomy: schema.py is the format (topics, subtopics, noise), loading.py reads it
-      index/              nearest-message search: search.py is pure numpy, loading.py builds the index from a manifest
+      index/              nearest-message search: search.py is pure numpy, loading.py builds the message or chunk index from a manifest
     models/               what the stages call
       decisions/          family: deciders that answer a closed question about a text (constant, systemone, anthropic, cascade); asking.py asks many at once, questions.py holds the standard questions
       writers/            family: models that write text to a JSON schema (scripted, anthropic)
+      embedders/          family: models that embed sentences (hashed, openai_compatible)
     steps/                the domain logic of the commands
       sampling/           a cluster's sets: families.py groups duplicates, sets.py draws, figures.py sums up, passages.py splits long texts, report.py writes
-      support/            assign texts to narratives and select a cover: steps.py decides, loop.py asks System 1, report.py reads and writes tables
-      naming/             name clusters: steps.py forms scopes and requests, loop.py proposes, assigns and selects for one scope, report.py writes, stage.py runs the stage for every command
+      support/            assign texts to narratives and select a cover: steps.py decides, counting.py counts chunks, loop.py asks System 1, report.py reads and writes tables
+      naming/             name clusters: steps.py forms scopes and requests, loop.py proposes, assigns and selects for one scope, report.py writes, stage.py runs the stage for every command; chunks.py, chunk_loop.py, chunk_report.py and chunk_stage.py name chunk clusters
       placement/          place clusters: steps.py builds questions and decides, loop.py places one cluster, report.py writes, stage.py runs the stage for every command
       evidence/           quote narratives: steps.py splits sentences and picks, loop.py asks System 1, report.py reads and writes tables
       summary/            summarise narratives: steps.py counts figures and checks, loop.py asks the writer, report.py writes
@@ -341,6 +397,7 @@ so they see every family even before any code uses it.
 | a family | `src/fimi_interprt_agent/pipeline/models/<family>/base.py` + `items/` | place it in the `layers` of the `pipeline.models` contract; `make configs` |
 | a decider | `src/fimi_interprt_agent/pipeline/models/decisions/items/<kind>.py` | `make configs`; select it with `decider=<kind>` |
 | a writer | `src/fimi_interprt_agent/pipeline/models/writers/items/<kind>.py` | `make configs`; select it with `writer=<kind>` |
+| an embedder | `src/fimi_interprt_agent/pipeline/models/embedders/items/<kind>.py` | `make configs`; select it with `embedder=<kind>` |
 | an item | `src/fimi_interprt_agent/pipeline/models/<family>/items/<kind>.py` | `make configs` |
 | an entry config | a schema in `config.py` listed in `GENERATED` as `defaults/<command>.yaml`, and `configs/<command>.yaml` composing it | a `cli/<command>.py` and a console script |
 | a setting | a field with a default on the schema, described only if its name leaves something open (DOC-7) | `make configs` |

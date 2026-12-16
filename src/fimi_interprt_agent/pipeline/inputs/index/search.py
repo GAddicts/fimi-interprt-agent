@@ -24,6 +24,18 @@ class MessageIndex:
     cluster_codes: Mapping[str, int]
 
 
+@frozen(eq=False)
+class ChunkIndex:
+    """Chunks indexed as messages are, and the message each was cut from.
+
+    `index` holds the chunks with their own vectors and clusters; `parents` maps
+    each chunk id to its message's id.
+    """
+
+    index: MessageIndex
+    parents: Mapping[str, str]
+
+
 @frozen
 class Neighbour:
     """One search hit."""
