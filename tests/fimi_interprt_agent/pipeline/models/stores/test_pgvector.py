@@ -1,4 +1,4 @@
-"""`pgvector` store: its SQL, settings and row mapping, on a fake connection."""
+"""The pgvector store sends queries its HNSW index serves and keeps the run's ids."""
 
 from datetime import UTC, datetime
 
@@ -13,6 +13,7 @@ from fimi_interprt_agent.pipeline.models.stores.base import StoreFailed, VectorM
 from fimi_interprt_agent.pipeline.models.stores.items import pgvector
 
 AT = datetime(2026, 10, 3, tzinfo=UTC)
+_MODEL = {"SELECT hf_name": [("BAAI/bge-m3", 1024, "cosine")]}
 
 
 @define
@@ -52,9 +53,6 @@ def _store(monkeypatch, connection, **config):
     return store
 
 
-_MODEL = {"SELECT hf_name": [("BAAI/bge-m3", 1024, "cosine")]}
-
-
 def test_the_knn_query_orders_by_the_index_cast_with_filters_inside():
     query = pgvector.nearest_sql(cast="halfvec", dims=1024)
 
@@ -63,15 +61,19 @@ def test_the_knn_query_orders_by_the_index_cast_with_filters_inside():
         "ORDER BY embedding::halfvec(1024) <=> %(q)s::halfvec(1024) LIMIT %(k)s"
         in inner
     )
-    assert "WHERE model_id = %(model)s AND platform <> ALL(%(exclude)s)" in inner
-    assert query.endswith("ORDER BY distance")
+    assert (
+        "WHERE model_id = %(model)s AND platform <> ALL(%(exclude)s)" in inner,
+        query.endswith("ORDER BY distance"),
+    ) == (True, True)
 
 
 def test_the_link_query_cuts_each_url_to_its_key():
     query = pgvector.linking_sql()
 
-    assert "regexp_replace(lower(u.url), '^[a-z][a-z0-9+.-]*://', '')" in query
-    assert query.endswith("= ANY(%(keys)s)")
+    assert (
+        "regexp_replace(lower(u.url), '^[a-z][a-z0-9+.-]*://', '')" in query,
+        query.endswith("= ANY(%(keys)s)"),
+    ) == (True, True)
 
 
 def test_check_reads_the_model_and_sets_the_index_search(monkeypatch):
@@ -81,8 +83,10 @@ def test_check_reads_the_model_and_sets_the_index_search(monkeypatch):
     model = store.check()
 
     assert model == VectorModel("bge-m3", "BAAI/bge-m3", 1024)
-    assert connection.sent[0][1] == {"model": "bge-m3"}
-    assert connection.sent[1][1] == {"ef": "500", "scan": "relaxed_order"}
+    assert [params for _, params in connection.sent] == [
+        {"model": "bge-m3"},
+        {"ef": "500", "scan": "relaxed_order"},
+    ]
 
 
 def test_configured_dims_win_over_the_models_table(monkeypatch):
@@ -174,8 +178,10 @@ def test_permalinks_of_run_ids_are_asked_by_store_ids_and_keep_run_ids(
 
     permalinks = _store(monkeypatch, connection).permalinks(["a1", "news:a2"])
 
-    assert permalinks == {"a1": "https://site.fr/x"}
-    assert connection.sent[-1][1] == {"ids": ["news:a1", "news:a2"]}
+    assert (permalinks, connection.sent[-1][1]) == (
+        {"a1": "https://site.fr/x"},
+        {"ids": ["news:a1", "news:a2"]},
+    )
 
 
 def test_a_null_text_becomes_empty(monkeypatch):

@@ -162,6 +162,7 @@ def link_keys(permalinks: Mapping[str, str]) -> set[str]:
 
 def link_traces(
     supporting: Mapping[str, Sequence[str]],
+    *,
     permalinks: Mapping[str, str],
     links: Sequence[LinkingPost],
 ) -> list[PostTrace]:
@@ -213,6 +214,7 @@ def nearest_posts(found: Sequence[NearPost]) -> list[NearPost]:
 
 def semantic_groups(
     candidates: Sequence[Candidate],
+    *,
     nearest: Mapping[str, Sequence[NearPost]],
     texts: Mapping[str, str],
 ) -> list[tuple[list[Candidate], list[Unit]]]:

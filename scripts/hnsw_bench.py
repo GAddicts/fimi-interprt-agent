@@ -23,7 +23,7 @@ import random
 import statistics
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, LiteralString, cast
 
 import psycopg
 import rootutils
@@ -33,6 +33,8 @@ from fimi_interprt_agent.pipeline.models.stores.items import pgvector
 
 # Loads .env, which holds the connection string.
 rootutils.setup_root(__file__, indicator=".project-root")
+
+type _Connection = psycopg.Connection[tuple[Any, ...]]
 
 _SAMPLE_SQL = (
     "SELECT embedding::text FROM vec.embeddings TABLESAMPLE SYSTEM (%(percent)s) "
@@ -44,13 +46,19 @@ def main() -> None:
     args = _parse()
     dsn = paths.environment_value(args.dsn_env)
     if dsn is None:
-        raise SystemExit(f"the environment variable {args.dsn_env} is empty")
+        raise SystemExit(
+            f"the environment variable {args.dsn_env} is empty; put "
+            f"{args.dsn_env}=postgresql://... in .env or name another with --dsn-env"
+        )
     exclude = args.platforms_exclude.split(",") if args.platforms_exclude else []
-    query = pgvector.nearest_sql(cast=args.cast, dims=args.dims)
-    conn: Any = psycopg.connect(dsn, autocommit=True, prepare_threshold=None)
+    # The store builds it from a Literal cast and an int, so no value is spliced in.
+    query = cast("LiteralString", pgvector.nearest_sql(cast=args.cast, dims=args.dims))
+    conn: _Connection = psycopg.connect(dsn, autocommit=True, prepare_threshold=None)
     with conn:
         conn.execute("SET statement_timeout = 0")
-        vectors = _sample(conn, args.model_id, exclude, args.queries)
+        vectors = _sample(
+            conn, model_id=args.model_id, exclude=exclude, count=args.queries
+        )
 
         def nearest(vector: str) -> tuple[set[str], float]:
             params = {"q": vector, "model": args.model_id, "exclude": exclude}
@@ -67,11 +75,11 @@ def main() -> None:
             "model_id": args.model_id,
             "queries": len(vectors),
             "k": args.k,
-            "exact_ms_median": statistics.median(s for _, s in exact) * 1000,
+            "exact_median_ms": statistics.median(s for _, s in exact) * 1000,
             "ef": [],
         }
         for ef in (int(x) for x in args.ef.split(",")):
-            conn.execute(f"SET hnsw.ef_search = {ef}")
+            conn.execute("SELECT set_config('hnsw.ef_search', %s, false)", (str(ef),))
             found = [nearest(v) for v in vectors]
             figures["ef"].append(
                 {
@@ -80,7 +88,7 @@ def main() -> None:
                         len(got & want) / max(len(want), 1)
                         for (got, _), (want, _) in zip(found, exact, strict=True)
                     ),
-                    "ms_median": statistics.median(s for _, s in found) * 1000,
+                    "median_ms": statistics.median(s for _, s in found) * 1000,
                 }
             )
     text = json.dumps(figures, indent=2)
@@ -89,7 +97,9 @@ def main() -> None:
         (paths.ROOT / args.output).write_text(text + "\n", encoding="utf-8")
 
 
-def _sample(conn: Any, model_id: str, exclude: list[str], count: int) -> list[str]:
+def _sample(
+    conn: _Connection, *, model_id: str, exclude: list[str], count: int
+) -> list[str]:
     """Return `count` stored vectors of `model_id` in pgvector's text format."""
     params = {"percent": 0.1, "model": model_id, "exclude": exclude}
     vectors = [r[0] for r in conn.execute(_SAMPLE_SQL, params).fetchall()]

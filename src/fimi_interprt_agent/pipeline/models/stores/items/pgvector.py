@@ -56,8 +56,8 @@ class PgvectorStoreConfig(StoreConfig):
 
     dsn_env: str = Field(
         default="FIMI_DB_DSN",
-        description="name of the environment variable that holds the connection "
-        "string, never the string itself",
+        description="never the connection string itself, which goes in .env or "
+        "the environment",
     )
     model_id: str = Field(
         default="bge-m3",

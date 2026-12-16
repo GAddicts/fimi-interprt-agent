@@ -462,5 +462,9 @@ the `gh` CLI, makes the squash commit the PR title alone.
   gitignored `data/taxonomies/`, not a committed and pinned file: the taxonomy is the analysts' and its source file
   lies outside this repository, so a new checkout runs the script once.
 
+- LAY-4/LAY-7: `deploy/` holds the scripts that run servers on the GPU machine (vLLM decision and embedding
+  models), apart from the exploratory `scripts/`, because they are rerun on every machine setup and the README points
+  to them.
+
 A rule this repo can't follow yet goes here, with the reason. A rule that does not apply to it at all also
 goes in `ignore` of the `[tool.conventions]` table in `pyproject.toml`, so the hooks skip it.

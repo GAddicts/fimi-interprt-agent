@@ -1,4 +1,4 @@
-"""Tracing loop: what the store is asked for each route."""
+"""The store is asked only for what a route needs, and each near post once."""
 
 from datetime import UTC, datetime
 
@@ -69,8 +69,10 @@ def test_a_linking_post_traces_to_the_narrative_of_its_article():
 
     linked = loop.linked({"n1": ["a1"]}, store=store, platforms_exclude=[])
 
-    assert [(t.narrative_id, t.message_id) for t in linked.traces] == [("n1", "p2")]
-    assert linked.permalinks == {"a1": "https://www.site.fr/x/"}
+    assert (
+        [(t.narrative_id, t.message_id) for t in linked.traces],
+        linked.permalinks,
+    ) == ([("n1", "p2")], {"a1": "https://www.site.fr/x/"})
 
 
 def test_each_narrative_gets_its_near_posts_once():

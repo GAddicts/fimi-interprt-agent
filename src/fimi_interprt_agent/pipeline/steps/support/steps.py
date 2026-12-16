@@ -62,7 +62,7 @@ class ReadConfig(Schema):
     max_decisions: PositiveInt = Field(
         default=500_000,
         description="a run whose estimate of System 1 decisions is larger is "
-        "refused before any call",
+        "refused before any System 1 call",
     )
 
 

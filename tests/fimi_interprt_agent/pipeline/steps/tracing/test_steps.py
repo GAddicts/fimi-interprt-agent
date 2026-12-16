@@ -1,4 +1,4 @@
-"""Tracing: URL forms, link and semantic rows, nearest posts and the figures."""
+"""Links to one page match and others do not; every post counts once per route."""
 
 from datetime import UTC, datetime
 
@@ -76,7 +76,7 @@ def test_a_post_traces_to_every_narrative_its_linked_article_supports():
         _link("p4", "https://site.fr/y", platform="telegram"),
     ]
 
-    traces = steps.link_traces(supporting, permalinks, links)
+    traces = steps.link_traces(supporting, permalinks=permalinks, links=links)
 
     assert [(t.narrative_id, t.message_id, t.article_id) for t in traces] == [
         ("n1", "p1", "a1"),
@@ -85,9 +85,12 @@ def test_a_post_traces_to_every_narrative_its_linked_article_supports():
         ("n2", "p1", "a1"),
         ("n2", "p2", "a1"),
     ]
-    assert {t.route for t in traces} == {"link"}
-    assert traces[2].platform == "telegram"
-    assert traces[0].similarity is None and traces[0].verdict is None
+    assert (
+        {t.route for t in traces},
+        traces[2].platform,
+        traces[0].similarity,
+        traces[0].verdict,
+    ) == ({"link"}, "telegram", None, None)
 
 
 def test_the_store_is_asked_for_the_keys_of_the_permalinks():
@@ -153,7 +156,7 @@ def test_only_posts_with_a_text_are_grouped_for_system_one():
         "n2": [NearPost("p1", 0.7, "x.com", AT)],
     }
 
-    groups = steps.semantic_groups(candidates, nearest, {"p1": "text"})
+    groups = steps.semantic_groups(candidates, nearest=nearest, texts={"p1": "text"})
 
     assert [
         ([c.id for c in cs], [u.representative_id for u in us]) for cs, us in groups
@@ -167,7 +170,7 @@ def test_the_estimate_counts_each_passage_of_each_post_per_narrative():
         "n2": [NearPost("p1", 0.7, "x.com", AT)],
     }
     texts = {"p1": "short", "p2": "one.\n\ntwo."}
-    groups = steps.semantic_groups(candidates, nearest, texts)
+    groups = steps.semantic_groups(candidates, nearest=nearest, texts=texts)
 
     estimate = steps.estimate_decisions(
         groups, texts, settings=ReadConfig(passage_chars=5)
@@ -206,8 +209,11 @@ def test_the_summary_counts_posts_and_narratives_per_route_and_platform():
         2,
     )
     assert summary.link.platforms == {"x.com": 1}
-    assert (summary.semantic.posts, summary.semantic.narratives) == (2, 2)
-    assert summary.semantic.platforms == {"tiktok": 1, "x.com": 1}
+    assert (
+        summary.semantic.posts,
+        summary.semantic.narratives,
+        summary.semantic.platforms,
+    ) == (2, 2, {"tiktok": 1, "x.com": 1})
     assert (summary.semantic_states.posts, summary.semantic_states.platforms) == (
         1,
         {"tiktok": 1},

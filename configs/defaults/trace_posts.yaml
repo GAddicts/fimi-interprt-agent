@@ -16,7 +16,7 @@ support:
   states_cutoff: 0.5  # provisional; a text supports a narrative from this probability of `states` on its best passage
   passage_chars: 6000  # longer texts are split at paragraph, then sentence ends, and each passage is asked
   narratives_per_request: 20  # System 1 questions asked in one call about one passage; 1: one call per narrative
-  max_decisions: 500000  # a run whose estimate of System 1 decisions is larger is refused before any call
+  max_decisions: 500000  # a run whose estimate of System 1 decisions is larger is refused before any System 1 call
 
 concurrency: 32  # System 1 calls at once
 max_failed_share: 0.02  # a run stops before writing results when more of its System 1 decisions failed than this share

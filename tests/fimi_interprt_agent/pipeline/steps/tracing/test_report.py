@@ -1,4 +1,4 @@
-"""Tracing report: narratives by status and the messages that state them."""
+"""A run is read by status, its support only as far as System 2 confirmed it."""
 
 import pytest
 

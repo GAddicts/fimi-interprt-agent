@@ -39,7 +39,9 @@ def linked(
         if permalinks
         else []
     )
-    return Linked(steps.link_traces(supporting, permalinks, links), permalinks)
+    return Linked(
+        steps.link_traces(supporting, permalinks=permalinks, links=links), permalinks
+    )
 
 
 def nearest(

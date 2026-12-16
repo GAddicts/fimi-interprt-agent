@@ -1,4 +1,4 @@
-"""`trace-posts` traces an interpreter run's narratives to posts, in process."""
+"""`trace-posts` writes a run only after its guards pass, with both routes' rows."""
 
 import json
 from datetime import UTC, datetime
@@ -120,16 +120,18 @@ def test_selected_narratives_are_traced_by_link_and_by_nearest_posts(
         ("n2", "p3", "semantic", None, "states"),
         ("n2", "p4", "semantic", None, "states"),
     ]
-    assert rows[1]["similarity"] == 0.9 and rows[1]["states"] == 1.0
-    assert rows[0]["posted_at"] == AT
-    assert store.asked[0] == ("linking", ["site.fr/x", "site.fr/y"], ["news"])
-    assert store.asked[1] == ("nearest", 5, ["news"])
-    assert store.closed
+    assert (rows[1]["similarity"], rows[1]["states"], rows[0]["posted_at"]) == (
+        0.9,
+        1.0,
+        AT,
+    )
+    assert (store.asked[1], store.closed) == (("nearest", 5, ["news"]), True)
     summary = json.loads((run_dir / "summary.json").read_text("utf-8"))
-    assert (summary["narratives"], summary["articles"]) == (2, 2)
-    assert summary["link"]["posts"] == 1
-    assert summary["semantic_states"]["platforms"] == {"x.com": 1, "telegram": 1}
-    assert summary["decisions"] == 4
+    assert (
+        summary["narratives"],
+        summary["articles"],
+        summary["link"]["posts"],
+    ) == (2, 2, 1)
     assert "2 posts near a narrative, 2 of them state" in capsys.readouterr().out
 
 

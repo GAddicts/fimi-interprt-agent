@@ -135,14 +135,14 @@ def _trace(
     start_s = time.perf_counter()
     exclude = cfg.trace.platforms_exclude
     model = store.check()
-    vectors = _embed(embedder, candidates, model)
+    vectors = _embed(embedder, candidates, model=model)
     linked = loop.linked(supporting, store=store, platforms_exclude=exclude)
     nearest = loop.nearest(
         candidates, vectors, store=store, k=cfg.trace.k, platforms_exclude=exclude
     )
     near_ids = sorted({p.message_id for ps in nearest.values() for p in ps})
     texts = store.texts(near_ids) if near_ids else {}
-    groups = steps.semantic_groups(candidates, nearest, texts)
+    groups = steps.semantic_groups(candidates, nearest=nearest, texts=texts)
     estimate = steps.estimate_decisions(groups, texts, settings=cfg.support)
     support_steps.check_decisions(estimate, settings=cfg.support)
     if texts:
@@ -187,7 +187,7 @@ def _trace(
 
 
 def _embed(
-    embedder: Embedder[Any], candidates: Sequence[Candidate], model: VectorModel
+    embedder: Embedder[Any], candidates: Sequence[Candidate], *, model: VectorModel
 ) -> NDArray[np.float32]:
     """Return the vectors of the narratives' sentences, checked against the store's.
 

@@ -11,9 +11,8 @@ defaults:
   - hydra: default
   - _self_
 
-# The interpret run whose narratives are traced; set run_dir=runs/<run> for another.
-run_dir: ${oc.env:PROJECT_ROOT}/runs/interpret
 # The model of the store's `bge-m3` vectors.
 embedder:
   model: BAAI/bge-m3
+  # The one deploy/serve_embedding_model.sh serves; nothing checks it against the store.
   revision: 5617a9f61b028005a4858fdac845db406aefb181

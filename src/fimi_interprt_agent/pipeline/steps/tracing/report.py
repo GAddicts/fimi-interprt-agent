@@ -14,8 +14,8 @@ from fimi_interprt_agent.pipeline.inputs.manifests import loading
 from fimi_interprt_agent.pipeline.steps.support.steps import Candidate
 from fimi_interprt_agent.pipeline.steps.tracing.steps import PostTrace, TraceSummary
 
-NARRATIVES_FILE = "narratives.parquet"
-ASSIGNMENTS_FILE = "assignments.parquet"
+_NARRATIVES_FILE = "narratives.parquet"
+_ASSIGNMENTS_FILE = "assignments.parquet"
 TRACES_FILE = "post_traces.parquet"
 _SUMMARY_FILE = "summary.json"
 _ASSIGNMENT_COLUMNS = ["narrative_id", "message_id", "verdict"]
@@ -42,7 +42,7 @@ def read_narratives(folder: Path, *, statuses: Collection[str]) -> list[Candidat
     Raises:
         DataError: The table is missing or lacks a column.
     """
-    path = _required(folder, NARRATIVES_FILE)
+    path = _required(folder, _NARRATIVES_FILE)
     loading.require_columns(path, ["id", "sentence", "status"])
     rows = pq.read_table(path, columns=["id", "sentence", "status"]).to_pylist()
     return [
@@ -63,7 +63,7 @@ def read_supporting(
     Raises:
         DataError: The table is missing or lacks a column.
     """
-    path = _required(folder, ASSIGNMENTS_FILE)
+    path = _required(folder, _ASSIGNMENTS_FILE)
     loading.require_columns(path, _ASSIGNMENT_COLUMNS)
     confirming = _CONFIRM_COLUMNS[0] in pq.read_schema(path).names
     columns = _ASSIGNMENT_COLUMNS + (_CONFIRM_COLUMNS if confirming else [])

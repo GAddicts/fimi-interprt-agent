@@ -17,7 +17,7 @@ it with `uv run scripts/cluster_bench.py EMBEDDINGS.npy --sizes 100000,400000
 """
 
 # /// script
-# requires-python = ">=3.12"
+# requires-python = ">=3.12"  # The cuML 26.12 wheels it ran with are built for 3.12.
 # dependencies = ["numpy", "umap-learn", "hdbscan"]
 # ///
 
@@ -25,13 +25,14 @@ import argparse
 import json
 import multiprocessing as mp
 import time
+from multiprocessing.queues import Queue
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 
-def sample(path: Path, n: int) -> np.ndarray:
+def _sample(path: Path, n: int) -> np.ndarray:
     """Return `n` rows of the array at `path`, drawn with seed 0, as float32."""
     vectors = np.load(path, mmap_mode="r")
     size = min(n, vectors.shape[0])
@@ -39,13 +40,13 @@ def sample(path: Path, n: int) -> np.ndarray:
     return np.asarray(vectors[np.sort(rows)], dtype=np.float32)
 
 
-def gpu(path: Path, n: int) -> dict[str, Any]:
+def _run_gpu(path: Path, n: int) -> dict[str, Any]:
     """Return the GPU times and clusters of `n` rows."""
     import cupy as cp
     from cuml.cluster import HDBSCAN
     from cuml.manifold import UMAP
 
-    x = sample(path, n)
+    x = _sample(path, n)
     start_s = time.perf_counter()
     y = UMAP(
         n_components=100,
@@ -69,11 +70,11 @@ def gpu(path: Path, n: int) -> dict[str, Any]:
     }
 
 
-def _cpu(path: Path, n: int, queue: Any) -> None:
+def _cpu(path: Path, n: int, queue: Queue[dict[str, Any]]) -> None:
     import hdbscan
     import umap
 
-    x = sample(path, n)
+    x = _sample(path, n)
     start_s = time.perf_counter()
     y = umap.UMAP(
         n_components=100,
@@ -101,9 +102,9 @@ def _cpu(path: Path, n: int, queue: Any) -> None:
     )
 
 
-def cpu(path: Path, n: int, *, budget_s: float) -> dict[str, Any]:
+def _run_cpu(path: Path, n: int, *, budget_s: float) -> dict[str, Any]:
     """Return the CPU times and clusters of `n` rows, stopped after `budget_s`."""
-    queue: Any = mp.Queue()
+    queue: Queue[dict[str, Any]] = mp.Queue()
     process = mp.Process(target=_cpu, args=(path, n, queue))
     process.start()
     process.join(budget_s)
@@ -131,9 +132,9 @@ def main() -> None:
     args = parser.parse_args()
     cpu_sizes = {int(x) for x in args.cpu_sizes.split(",") if x}
     for n in (int(x) for x in args.sizes.split(",")):
-        runs = [] if args.skip_gpu else [gpu(args.embeddings, n)]
+        runs = [] if args.skip_gpu else [_run_gpu(args.embeddings, n)]
         if n in cpu_sizes:
-            runs.append(cpu(args.embeddings, n, budget_s=args.budget_s))
+            runs.append(_run_cpu(args.embeddings, n, budget_s=args.budget_s))
         for figures in runs:
             line = json.dumps(figures)
             print(line, flush=True)
