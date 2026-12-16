@@ -12,6 +12,9 @@ make setup
 cp .env.example .env
 ```
 
+On the GPU machine, `deploy/serve_decision_model.sh` serves System 1 and `deploy/serve_embedding_model.sh` serves
+BGE-M3 at `/v1/embeddings` for `embedder=openai_compatible` (port 8001), both with vLLM in Docker; see their headers.
+
 `make setup` installs the dependencies into `.venv` and the git hooks. After moving or renaming the folder, run
 `rm -rf .venv && make setup`: the scripts in `.venv` name the old path.
 

@@ -49,7 +49,7 @@ uv run fimi-interprt-agent-trace-posts          # find the posts that link to or
   Each command has one hand-written entry config, `configs/<command>.yaml`: values for every run of it go there.
 - `prompts/`: system prompts and the attribution phrase list; a prompt's version is the first 12 hex of its sha256.
 - `scripts/`: exploratory or one-time runnables, never imported; a script that is rerun becomes a `cli/` command.
-- `deploy/`: files that say how things run on a machine and are not Python, such as the vLLM server script.
+- `deploy/`: files that say how things run on a machine and are not Python, such as the vLLM server scripts.
 - `tests/` mirrors `src/`; `tests/test_invariants.py` holds the repo-wide checks.
 
 ## Before committing
