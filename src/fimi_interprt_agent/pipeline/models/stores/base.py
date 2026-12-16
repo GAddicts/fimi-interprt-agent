@@ -113,7 +113,9 @@ class Store[C: StoreConfig](Configurable[C], ABC):
 
     @abstractmethod
     def permalinks(self, message_ids: Sequence[str]) -> dict[str, str]:
-        """Return the permalink of each of `message_ids` that has one.
+        """Return the permalink of each of `message_ids` that has one, by those ids.
+
+        `message_ids` are a run's article ids, which a kind maps to its own.
 
         Raises:
             StoreFailed: The query failed.

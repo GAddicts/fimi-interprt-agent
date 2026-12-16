@@ -82,6 +82,11 @@ class PgvectorStoreConfig(StoreConfig):
         "excluded platforms can leave fewer than trace.k rows",
     )
     connect_timeout_s: PositiveInt = 10
+    article_id_prefix: str = Field(
+        default="news:",
+        description="added to each run article id lacking it, to find it in "
+        "core.messages; post_traces.parquet keeps the run's ids",
+    )
 
 
 def nearest_sql(*, cast: Cast, dims: int) -> str:
@@ -224,8 +229,13 @@ class PgvectorStore(Store[PgvectorStoreConfig]):
     @override
     def permalinks(self, message_ids: Sequence[str]) -> dict[str, str]:
         self.check()
-        rows = self._rows(_PERMALINKS_SQL, {"ids": list(message_ids)})
-        return {str(m): str(p) for m, p in rows}
+        run_ids = {self._store_id(m): m for m in message_ids}
+        rows = self._rows(_PERMALINKS_SQL, {"ids": list(run_ids)})
+        return {run_ids[str(m)]: str(p) for m, p in rows if str(m) in run_ids}
+
+    def _store_id(self, article_id: str) -> str:
+        prefix = self.config.article_id_prefix
+        return article_id if article_id.startswith(prefix) else prefix + article_id
 
     @override
     def linking(

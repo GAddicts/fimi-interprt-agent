@@ -165,14 +165,17 @@ def test_links_come_back_with_their_post_for_the_keys_asked(monkeypatch):
     assert connection.sent[-1][1] == {"keys": ["site.fr/x"], "exclude": []}
 
 
-def test_permalinks_map_by_message_id(monkeypatch):
+def test_permalinks_of_run_ids_are_asked_by_store_ids_and_keep_run_ids(
+    monkeypatch,
+):
     connection = FakeConnection(
-        {**_MODEL, "SELECT message_id, permalink": [("a1", "https://site.fr/x")]}
+        {**_MODEL, "SELECT message_id, permalink": [("news:a1", "https://site.fr/x")]}
     )
 
-    permalinks = _store(monkeypatch, connection).permalinks(["a1"])
+    permalinks = _store(monkeypatch, connection).permalinks(["a1", "news:a2"])
 
     assert permalinks == {"a1": "https://site.fr/x"}
+    assert connection.sent[-1][1] == {"ids": ["news:a1", "news:a2"]}
 
 
 def test_a_null_text_becomes_empty(monkeypatch):
