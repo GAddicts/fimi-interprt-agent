@@ -13,13 +13,15 @@ from fimi_interprt_agent import paths
 from fimi_interprt_agent.config import GENERATED
 
 MIRRORS = [f for f in GENERATED if f.path.startswith("defaults/")]
+# Values an entry config leaves for every run to name on the command line.
+NAMED_PER_RUN = {"trace_posts": ["run_dir=runs/any"]}
 
 
 @pytest.mark.parametrize("mirror", MIRRORS, ids=lambda f: f.path)
 def test_entry_config_composes_its_mirror_and_validates(mirror):
     entry = mirror.path.removeprefix("defaults/").removesuffix(".yaml")
     with initialize_config_dir(str(paths.CONFIGS_DIR)):
-        cfg = compose(config_name=entry)
+        cfg = compose(config_name=entry, overrides=NAMED_PER_RUN.get(entry, []))
 
     mirror.schema.from_hydra(cfg)
     assert set(OmegaConf.load(paths.CONFIGS_DIR / mirror.path)) <= set(cfg)

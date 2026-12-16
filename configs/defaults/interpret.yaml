@@ -69,7 +69,7 @@ support:
   states_cutoff: 0.5  # provisional; a text supports a narrative from this probability of `states` on its best passage
   passage_chars: 6000  # longer texts are split at paragraph, then sentence ends, and each passage is asked
   narratives_per_request: 20  # System 1 questions asked in one call about one passage; 1: one call per narrative
-  max_decisions: 500000  # a run whose estimate of System 1 decisions is larger is refused before any call
+  max_decisions: 500000  # a run whose estimate of System 1 decisions is larger is refused before any System 1 call
   confirm: false  # true: System 2 reads again each text System 1 says states a narrative, on the same passage, one text per duplicate family
   confirm_concurrency: 8  # System 2 calls at once
   max_confirm_calls: 20000  # more pairs to confirm: the run stops before any System 2 call, the earlier tables written

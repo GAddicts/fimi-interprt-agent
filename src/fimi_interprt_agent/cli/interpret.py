@@ -23,7 +23,6 @@ chunk_clusters.parquet, chunk_candidates.parquet, chunk_merge_pairs.parquet and
 chunk_assignments.parquet stand for clusters.parquet.
 """
 
-import logging
 import shutil
 import time
 from collections.abc import Mapping, Sequence
@@ -61,6 +60,7 @@ from fimi_interprt_agent.pipeline.models.embedders.base import (
     EmbedderFactory,
     EmbedFailed,
 )
+from fimi_interprt_agent.pipeline.models.http_logs import quiet_http_logs
 from fimi_interprt_agent.pipeline.models.writers.base import (
     WriteFailed,
     Writer,
@@ -96,10 +96,7 @@ _NAMING_TABLES = ("narratives.parquet", "assignments.parquet", "clusters.parquet
 def main(dict_cfg: DictConfig) -> None:
     cfg = InterpretConfig.from_hydra(dict_cfg)
     configure_logging(level=cfg.log_level, fmt=cfg.log_format)
-    # The HTTP clients log every request; nuikit has no hook for third-party loggers.
-    if cfg.log_level != "debug":
-        for name in ("httpx", "httpx2"):
-            logging.getLogger(name).setLevel(logging.WARNING)
+    quiet_http_logs(cfg.log_level)
     seeding.seed_everything(cfg.seed, deterministic=cfg.deterministic)
     manifest = manifest_loading.read(cfg.manifest, root=cfg.root or paths.ROOT)
     texts = sampling_report.read_texts(manifest)

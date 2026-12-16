@@ -10,7 +10,6 @@ Writes runs/RUN_NAME/ with the resolved config, its provenance, verdicts.parquet
 and agreement.json, which compares this run with each run named in `against`.
 """
 
-import logging
 from collections import Counter
 
 import click
@@ -32,6 +31,7 @@ from fimi_interprt_agent.pipeline.models.decisions.base import (
     DecisionFailed,
     DecisionRefused,
 )
+from fimi_interprt_agent.pipeline.models.http_logs import quiet_http_logs
 
 # Loads .env and sets PROJECT_ROOT for ${oc.env:...} in configs.
 rootutils.setup_root(__file__, indicator=".project-root")
@@ -44,10 +44,7 @@ log = structlog.stdlib.get_logger()
 def main(dict_cfg: DictConfig) -> None:
     cfg = CompareReadersConfig.from_hydra(dict_cfg)
     configure_logging(level=cfg.log_level, fmt=cfg.log_format)
-    # The HTTP client logs every request; nuikit has no hook for third-party loggers.
-    if cfg.log_level != "debug":
-        for name in ("httpx", "httpx2"):
-            logging.getLogger(name).setLevel(logging.WARNING)
+    quiet_http_logs(cfg.log_level)
     rng = seeding.seed_everything(cfg.seed, deterministic=cfg.deterministic)
     stored = loading.load(cfg.stored_run_dir)
     items = questions.build(

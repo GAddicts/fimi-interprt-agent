@@ -1,0 +1,18 @@
+# Entry config of `fimi-interprt-agent-trace-posts`: values set below change every run of this repo.
+# Every setting with its default: defaults/trace_posts.yaml (generated).
+# `decider@system_one=systemone system_one.model=MODEL` selects System 1; the default
+# `constant` answers `states` to every question. The store reads its connection string
+# from the environment variable store.dsn_env names (FIMI_DB_DSN in .env).
+defaults:
+  - defaults/trace_posts@_here_
+  - decider@system_one: constant
+  - embedder: openai_compatible
+  - store: pgvector
+  - hydra: default
+  - _self_
+
+# The model of the store's `bge-m3` vectors.
+embedder:
+  model: BAAI/bge-m3
+  # The one deploy/serve_embedding_model.sh serves; nothing checks it against the store.
+  revision: 5617a9f61b028005a4858fdac845db406aefb181

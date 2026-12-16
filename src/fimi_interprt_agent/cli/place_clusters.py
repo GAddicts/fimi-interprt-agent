@@ -16,7 +16,6 @@ message_topics.parquet (messages in no cluster with a null cluster id, unless
 read_unclustered=false) and summary.json.
 """
 
-import logging
 from typing import Any
 
 import click
@@ -42,6 +41,7 @@ from fimi_interprt_agent.pipeline.models.decisions.base import (
     DecisionRefused,
     Question,
 )
+from fimi_interprt_agent.pipeline.models.http_logs import quiet_http_logs
 from fimi_interprt_agent.pipeline.steps.placement import stage, steps
 from fimi_interprt_agent.pipeline.steps.sampling import report as sampling_report
 
@@ -56,10 +56,7 @@ log = structlog.stdlib.get_logger()
 def main(dict_cfg: DictConfig) -> None:
     cfg = PlaceClustersConfig.from_hydra(dict_cfg)
     configure_logging(level=cfg.log_level, fmt=cfg.log_format)
-    # The HTTP clients log every request; nuikit has no hook for third-party loggers.
-    if cfg.log_level != "debug":
-        for name in ("httpx", "httpx2"):
-            logging.getLogger(name).setLevel(logging.WARNING)
+    quiet_http_logs(cfg.log_level)
     seeding.seed_everything(cfg.seed, deterministic=cfg.deterministic)
     taxonomy = taxonomy_loading.load(cfg.taxonomy)
     manifest = manifest_loading.read(cfg.manifest, root=cfg.root or paths.ROOT)
