@@ -165,7 +165,7 @@ name = "Layers of pipeline.models: decisions, writers, embedders and stores are 
 type = "layers"
 containers = ["fimi_interprt_agent.pipeline.models"]
 layers = [
-    "decisions | writers | embedders | stores",
+    "decisions | writers | embedders | stores | http_logs",
 ]
 exhaustive = true
 

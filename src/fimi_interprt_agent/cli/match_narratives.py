@@ -11,7 +11,6 @@ Writes runs/RUN_NAME/ with the resolved config, its provenance, assignments.parq
 and summary.json.
 """
 
-import logging
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -37,6 +36,7 @@ from fimi_interprt_agent.pipeline.models.decisions.base import (
     DecisionRefused,
 )
 from fimi_interprt_agent.pipeline.models.decisions.questions import states_question
+from fimi_interprt_agent.pipeline.models.http_logs import quiet_http_logs
 from fimi_interprt_agent.pipeline.steps.support import loop, report, steps
 from fimi_interprt_agent.pipeline.steps.support.steps import (
     Assignment,
@@ -56,10 +56,7 @@ log = structlog.stdlib.get_logger()
 def main(dict_cfg: DictConfig) -> None:
     cfg = MatchNarrativesConfig.from_hydra(dict_cfg)
     configure_logging(level=cfg.log_level, fmt=cfg.log_format)
-    # The HTTP clients log every request; nuikit has no hook for third-party loggers.
-    if cfg.log_level != "debug":
-        for name in ("httpx", "httpx2"):
-            logging.getLogger(name).setLevel(logging.WARNING)
+    quiet_http_logs(cfg.log_level)
     seeding.seed_everything(cfg.seed, deterministic=cfg.deterministic)
     candidates = report.read_narratives(
         cfg.narratives,

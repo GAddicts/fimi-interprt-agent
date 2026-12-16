@@ -306,7 +306,7 @@ Dependencies point down: `cli` > `config` > `evaluation` > `pipeline` > `paths`.
 `pipeline` never imports `evaluation` or `cli`. Inside `pipeline`, `steps` > `models | inputs`; inside each group:
 
 - `steps`: `summary` > `naming | placement | evidence | tracing` > `support` > `sampling`;
-- `models`: `decisions | writers | embedders | stores`;
+- `models`: `decisions | writers | embedders | stores | http_logs`;
 - `inputs`: `index` > `manifests | taxonomies`;
 - `evaluation`: `comparison` > `stored_runs`.
 
@@ -358,6 +358,7 @@ src/fimi_interprt_agent/
       writers/            family: models that write text to a JSON schema (scripted, anthropic)
       embedders/          family: models that embed sentences (hashed, openai_compatible)
       stores/             family: databases of messages, the links they carry and their vectors (pgvector)
+      http_logs.py        quiets the HTTP clients' request lines below debug, for every command
     steps/                the domain logic of the commands
       sampling/           a cluster's sets: families.py groups duplicates, sets.py draws, figures.py sums up, passages.py splits long texts, report.py writes
       support/            assign texts to narratives and select a cover: steps.py decides, counting.py counts chunks, loop.py asks System 1, report.py reads and writes tables

@@ -12,7 +12,6 @@ which System 1 reads (route `semantic`). Writes runs/RUN_NAME/ with the resolved
 config, its provenance, post_traces.parquet and summary.json.
 """
 
-import logging
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -45,6 +44,7 @@ from fimi_interprt_agent.pipeline.models.embedders.base import (
     EmbedderFactory,
     EmbedFailed,
 )
+from fimi_interprt_agent.pipeline.models.http_logs import quiet_http_logs
 from fimi_interprt_agent.pipeline.models.stores.base import (
     Store,
     StoreFactory,
@@ -68,10 +68,7 @@ log = structlog.stdlib.get_logger()
 def main(dict_cfg: DictConfig) -> None:
     cfg = TracePostsConfig.from_hydra(dict_cfg)
     configure_logging(level=cfg.log_level, fmt=cfg.log_format)
-    # The HTTP clients log every request; nuikit has no hook for third-party loggers.
-    if cfg.log_level != "debug":
-        for name in ("httpx", "httpx2"):
-            logging.getLogger(name).setLevel(logging.WARNING)
+    quiet_http_logs(cfg.log_level)
     seeding.seed_everything(cfg.seed, deterministic=cfg.deterministic)
     candidates = report.read_narratives(cfg.run_dir, statuses=cfg.trace.statuses)
     if not candidates:

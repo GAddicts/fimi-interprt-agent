@@ -13,7 +13,6 @@ Writes runs/RUN_NAME/ with the resolved config, its provenance, narratives.parqu
 assignments.parquet, clusters.parquet, trace.jsonl and summary.json.
 """
 
-import logging
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +37,7 @@ from fimi_interprt_agent.pipeline.models.decisions.base import (
     DecisionRefused,
 )
 from fimi_interprt_agent.pipeline.models.decisions.questions import states_question
+from fimi_interprt_agent.pipeline.models.http_logs import quiet_http_logs
 from fimi_interprt_agent.pipeline.models.writers.base import (
     WriteFailed,
     Writer,
@@ -58,10 +58,7 @@ log = structlog.stdlib.get_logger()
 def main(dict_cfg: DictConfig) -> None:
     cfg = NameClustersConfig.from_hydra(dict_cfg)
     configure_logging(level=cfg.log_level, fmt=cfg.log_format)
-    # The HTTP clients log every request; nuikit has no hook for third-party loggers.
-    if cfg.log_level != "debug":
-        for name in ("httpx", "httpx2"):
-            logging.getLogger(name).setLevel(logging.WARNING)
+    quiet_http_logs(cfg.log_level)
     seeding.seed_everything(cfg.seed, deterministic=cfg.deterministic)
     manifest = manifest_loading.read(cfg.manifest, root=cfg.root or paths.ROOT)
     index = index_loading.load(manifest)
