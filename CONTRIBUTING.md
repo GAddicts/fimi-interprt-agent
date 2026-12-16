@@ -373,7 +373,7 @@ src/fimi_interprt_agent/
 tests/                    mirrors src/ module by module
   test_invariants.py      configs compose and are fresh, kinds build, import layers hold
   integration/            end to end, `-m integration`
-scripts/                  exploratory or one-time runnables, never imported; rerun ones become cli/ commands; import_stored_run.py embeds an old stored run once
+scripts/                  exploratory or one-time runnables, never imported; rerun ones become cli/ commands; import_stored_run.py embeds an old stored run once; hnsw_bench.py measures the k-NN query against an exact scan, cluster_bench.py times CPU against GPU clustering
 deploy/                   how things run on a machine, not Python: serve_decision_model.sh starts the vLLM server in Docker
 notebooks/                exploration only, outputs stripped; reference/ for third-party notebooks
 .claude/                  settings.json enables the plugins; rules/ holds the template's rules
